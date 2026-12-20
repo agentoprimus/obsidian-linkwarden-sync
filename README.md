@@ -34,7 +34,7 @@ For the article text, Linkwarden must have preserved a readable version of the l
 `title`, `title_yaml`, `url`, `url_yaml`, `domain`, `linkwarden_link`, `linkwarden_link_yaml`, `description`, `collection`, `collection_yaml`, `tags`, `tags_yaml`, `tag_names`, `first_tag`, `type`, `created_date`, `created_year`, `created_month`, `updated_at`, `highlights`, `highlight_count`, `content`, `id`, `synced_date`. Use the `*_yaml` variants inside front matter. The built-in template is shown in the plugin settings.
 
 ## Privacy and network use
-The plugin only connects to the Linkwarden server you enter, using its REST API (`/api/v1/search`, `/api/v1/links/<id>/highlights`, `/api/v1/archives/<id>`). It only reads; it never changes anything in Linkwarden. No telemetry, no other services. The access token is stored in this plugin's data file inside your vault (`.obsidian/plugins/linkwarden-sync/data.json`), like other Obsidian plugins' settings.
+The plugin only connects to the Linkwarden server you enter, using its REST API (`/api/v1/search`, `/api/v1/links/<id>/highlights`, `/api/v1/archives/<id>`). It only reads; it never changes anything in Linkwarden. No telemetry, no other services. Inside your vault it only reads front matter (Obsidian's metadata cache) to find notes it wrote earlier by their `linkwarden_id`, for example after you moved them. The access token is stored in this plugin's data file inside your vault (`.obsidian/plugins/linkwarden-sync/data.json`), like other Obsidian plugins' settings.
 
 Each sync asks Linkwarden for the highlights of every link that passes your filters (Linkwarden has no "changed since" query for highlights), so the first sync of a large library takes a while.
 
