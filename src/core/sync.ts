@@ -29,6 +29,7 @@ export interface VaultPort {
 	exists(path: string): Promise<boolean>;
 	write(path: string, text: string): Promise<void>;
 	read?(path: string): Promise<string>; // to recognise a note this plugin wrote earlier (front matter linkwarden_id)
+	findNote?(linkId: number): string | null; // path of a note anywhere in the vault whose front matter has this linkwarden_id
 }
 
 export interface SourcePort {
@@ -115,6 +116,11 @@ export async function syncLinks(
 			if (prev && prev.signature === sig) { r.skipped++; continue; }
 			const html = settings.includeContent && l.readable && l.readable !== 'unavailable' ? await source.readableHtml(l.id) : '';
 			const vars = linkVariables(l, hs, serverUrl, htmlToMd, settings.tagPrefix, html);
+			if (!prev) {
+				const found = vault.findNote?.(l.id); // e.g. after "Forget": the note may have been moved or renamed
+				if (found) prev = { path: found, signature: '' };
+				if (prev && settings.updateMode === 'create-once') { synced[id] = { path: prev.path, signature: sig }; r.skipped++; continue; }
+			}
 			let path = prev?.path ?? '';
 			if (!prev) {
 				const folder = templated ? linkFolder(settings.folder, vars) : settings.folder;

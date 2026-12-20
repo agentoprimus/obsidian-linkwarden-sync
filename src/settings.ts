@@ -51,7 +51,7 @@ export class LinkwardenSettingTab extends PluginSettingTab {
 	private sections(): Section[] {
 		const s = this.plugin.settings;
 		const save = async () => this.plugin.saveSettings();
-		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced links. Forgetting them makes the next sync treat every link as new: notes this plugin wrote are recognised by their linkwarden_id and reused; other files with the same name are never overwritten. Deleted notes will be created again.`;
+		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced links. Forgetting them makes the next sync treat every link as new: notes this plugin wrote are found again by their linkwarden_id (also if you moved or renamed them) and reused; other files with the same name are never overwritten. Deleted notes will be created again.`;
 		return [
 			{ heading: 'Connection', rows: [
 				{ name: 'Access token', desc: 'Create one in Linkwarden under Settings > Access Tokens and choose "Never" as expiry (tokens otherwise expire after a week). ' +

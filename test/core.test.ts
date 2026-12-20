@@ -143,6 +143,14 @@ test('sync: never overwrites unknown files; adopts its own notes after Forget; r
 	assert.deepEqual([r.created, r.updated], [0, 1]);
 	assert.equal(synced['5'].path, 'LW/A quoted title (5-2).md');
 	assert.equal(v.files.size, 3);
+	// moved + renamed note is found by its linkwarden_id after Forget
+	const text = v.files.get('LW/A quoted title (5-2).md')!; v.files.delete('LW/A quoted title (5-2).md'); v.files.set('Elsewhere/Mine.md', text);
+	for (const k of Object.keys(synced)) delete synced[k];
+	const port2 = { ...v.port, findNote: (id: number) => [...v.files.entries()].find(([, t]) => t.includes(`linkwarden_id: ${id}`))?.[0] ?? null };
+	r = await syncLinks([link({ updatedAt: '2026-12-05T12:00:00.000Z' })], base, synced, port2, src, 'https://lw', md);
+	assert.deepEqual([r.created, r.updated], [0, 1]);
+	assert.equal(synced['5'].path, 'Elsewhere/Mine.md');
+	assert.equal(v.files.size, 3);
 	// the user deleted the note: not recreated
 	synced['5'].path = '';
 	r = await syncLinks([link({ updatedAt: '2026-12-06T00:00:00.000Z' })], base, synced, v.port, src, 'https://lw', md);

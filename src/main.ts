@@ -100,6 +100,13 @@ export default class LinkwardenSyncPlugin extends Plugin {
 				}
 			},
 			exists: async (p) => !!vault.getAbstractFileByPath(normalizePath(p)),
+			findNote: (id) => {
+				for (const f of vault.getMarkdownFiles()) {
+					const v = this.app.metadataCache.getFileCache(f)?.frontmatter?.linkwarden_id as unknown;
+					if (v !== undefined && Number(v) === id) return f.path;
+				}
+				return null;
+			},
 			read: async (p) => {
 				const f = vault.getAbstractFileByPath(normalizePath(p));
 				return f instanceof TFile ? vault.cachedRead(f) : '';
