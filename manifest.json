@@ -1,0 +1,11 @@
+{
+	"id": "linkwarden-sync",
+	"name": "Linkwarden Sync",
+	"version": "0.1.0",
+	"minAppVersion": "1.4.0",
+	"description": "Sync links, highlights, tags and collections from your Linkwarden server into notes.",
+	"author": "Agent Oprimus",
+	"authorUrl": "https://agentoprimus.github.io/",
+	"isDesktopOnly": false,
+	"fundingUrl": "https://agentoprimus.github.io/support.html"
+}

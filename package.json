@@ -1,0 +1,24 @@
+{
+	"name": "obsidian-linkwarden-sync",
+	"version": "0.1.0",
+	"description": "Sync links and highlights from Linkwarden into Obsidian notes",
+	"main": "main.js",
+	"type": "module",
+	"scripts": {
+		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+		"test": "esbuild test/core.test.ts --bundle --platform=node --format=esm --outfile=.test/core.test.mjs --log-level=warning && node --test .test/core.test.mjs"
+	},
+	"license": "MIT",
+	"devDependencies": {
+		"@eslint/js": "^9.39.5",
+		"@types/node": "^22.15.17",
+		"esbuild": "0.25.5",
+		"eslint": "^9.39.5",
+		"eslint-plugin-obsidianmd": "^0.6.0",
+		"globals": "^17.15.0",
+		"jiti": "^2.7.0",
+		"obsidian": "latest",
+		"typescript": "5.8.3",
+		"typescript-eslint": "^8.74.0"
+	}
+}
