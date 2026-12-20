@@ -4,6 +4,12 @@ Turn the links you save in [Linkwarden](https://linkwarden.app) (the self-hosted
 
 Save and highlight in Linkwarden, write in Obsidian. Not affiliated with Linkwarden or Obsidian.
 
+![A Linkwarden link as an Obsidian note: properties, description, highlights with a comment, then the article text](https://raw.githubusercontent.com/agentoprimus/obsidian-linkwarden-sync/main/images/note.png)
+
+![Settings: server and access token, folder with a collection variable, collection and tag filters](https://raw.githubusercontent.com/agentoprimus/obsidian-linkwarden-sync/main/images/settings.png)
+
+*Screenshots use a demo link on a test server.*
+
 ## Features
 - One note per link with YAML-safe front matter (title, url, Linkwarden link, collection, tags, saved date, Linkwarden id).
 - **Highlights and comments** as quotes, in reading order. Notes update when you add or edit a highlight.
