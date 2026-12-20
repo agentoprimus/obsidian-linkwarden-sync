@@ -9,7 +9,6 @@ export class LinkwardenError extends Error {
 
 export interface ListOptions {
 	collectionId?: number;
-	maxPages?: number;
 	onPage?: (page: number, count: number) => void;
 }
 
@@ -27,9 +26,12 @@ export class LinkwardenClient {
 			body: body === undefined ? undefined : JSON.stringify(body),
 			contentType: body === undefined ? undefined : 'application/json',
 		});
-		if (res.status === 401) throw new LinkwardenError('Linkwarden rejected the access token (expired or revoked?). Create a new one under Settings > Access Tokens.', 401);
+		const msg = (res.json as { response?: unknown } | null)?.response;
+		if (res.status === 401) {
+			throw new LinkwardenError('Linkwarden rejected the access token' + (typeof msg === 'string' && msg ? ` ("${msg}")` : '') +
+				'. If it expired or was revoked, create a new one under Settings > Access Tokens.', 401);
+		}
 		if (res.status !== 200) {
-			const msg = (res.json as { response?: unknown } | null)?.response;
 			throw new LinkwardenError(`Linkwarden returned HTTP ${res.status} for ${path}` + (typeof msg === 'string' ? `: ${msg}` : ''), res.status);
 		}
 		return res.json as T;
@@ -44,9 +46,8 @@ export class LinkwardenClient {
 	/** All links, oldest first, following nextCursor. */
 	async listLinks(opts: ListOptions = {}): Promise<LinkwardenLink[]> {
 		const out: LinkwardenLink[] = [];
-		const maxPages = opts.maxPages ?? 1000;
 		let cursor: number | null = null;
-		for (let page = 1; page <= maxPages; page++) {
+		for (let page = 1; ; page++) {
 			const q = new URLSearchParams({ sort: '1' });
 			if (cursor !== null) q.set('cursor', String(cursor));
 			if (opts.collectionId) q.set('collectionId', String(opts.collectionId));
@@ -54,8 +55,9 @@ export class LinkwardenClient {
 			const links = p.data?.links ?? [];
 			out.push(...links);
 			opts.onPage?.(page, out.length);
-			cursor = p.data?.nextCursor ?? null;
-			if (cursor === null || links.length === 0) break;
+			const next = p.data?.nextCursor ?? null;
+			if (next === null || links.length === 0 || (cursor !== null && next <= cursor)) break; // cursor must move forward
+			cursor = next;
 		}
 		return out;
 	}

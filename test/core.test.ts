@@ -12,7 +12,7 @@ const md = (h: string) => h.replace(/<[^>]+>/g, '').trim();
 const link = (o: Partial<LinkwardenLink> = {}): LinkwardenLink => ({
 	id: 5, name: 'A: "quoted" title', url: 'https://www.example.com/post', description: 'why I saved it', type: 'url',
 	collectionId: 1, collection: { id: 1, name: 'Reading', parentId: null }, tags: [{ id: 1, name: 'deep work' }],
-	createdAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z', ...o,
+	createdAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z', readable: 'archives/1/5_readability.json', ...o,
 });
 const hl = (o: Partial<LinkwardenHighlight> = {}): LinkwardenHighlight => ({
 	id: 1, color: 'yellow', text: 'second', comment: null, startOffset: 20, endOffset: 26,
@@ -77,6 +77,7 @@ function memVault() {
 		ensureFolder: async (p: string) => { folders.add(p); },
 		exists: async (p: string) => files.has(p),
 		write: async (p: string, t: string) => { files.set(p, t); },
+		read: async (p: string) => files.get(p) ?? '',
 	} };
 }
 
@@ -114,15 +115,63 @@ test('client: follows nextCursor and reports a bad token clearly', async () => {
 	const calls: string[] = [];
 	const http: HttpFn = async (req) => {
 		calls.push(req.url);
-		if (req.headers?.Authorization !== 'Bearer good') return { status: 401, json: { response: 'nope' } };
+		if (req.headers?.Authorization !== 'Bearer good') return { status: 401, json: { response: 'Email not verified.' } };
 		const cursor = new URL(req.url).searchParams.get('cursor');
 		return { status: 200, json: { data: cursor ? { links: [link({ id: 2 })], nextCursor: null } : { links: [link({ id: 1 })], nextCursor: 1 } } };
 	};
 	const links = await new LinkwardenClient(http, 'https://lw', 'good').listLinks();
 	assert.deepEqual(links.map((l) => l.id), [1, 2]);
 	assert.match(calls[1], /cursor=1/);
-	await assert.rejects(new LinkwardenClient(http, 'https://lw', 'bad').listLinks(), /access token/);
+	await assert.rejects(new LinkwardenClient(http, 'https://lw', 'bad').listLinks(), /access token \("Email not verified\."\)/);
 	await assert.rejects(new LinkwardenClient(http, '', '').listLinks(), /Fill in/);
+});
+
+test('sync: never overwrites unknown files; adopts its own notes after Forget; respects deleted notes', async () => {
+	const v = memVault();
+	const src = { highlights: async () => [], readableHtml: async () => '' };
+	v.files.set('LW/A quoted title.md', 'my own unrelated note');
+	v.files.set('LW/A quoted title (5).md', 'another unrelated note');
+	const synced: Record<string, SyncedRecord> = {};
+	let r = await syncLinks([link()], base, synced, v.port, src, 'https://lw', md);
+	assert.equal(r.created, 1);
+	assert.equal(v.files.get('LW/A quoted title.md'), 'my own unrelated note');
+	assert.equal(v.files.get('LW/A quoted title (5).md'), 'another unrelated note');
+	assert.ok(v.files.get('LW/A quoted title (5-2).md')?.includes('linkwarden_id: 5'));
+	// Forget, then sync again: the plugin's own note is reused, nothing duplicated
+	for (const k of Object.keys(synced)) delete synced[k];
+	r = await syncLinks([link({ updatedAt: '2026-12-05T00:00:00.000Z' })], base, synced, v.port, src, 'https://lw', md);
+	assert.deepEqual([r.created, r.updated], [0, 1]);
+	assert.equal(synced['5'].path, 'LW/A quoted title (5-2).md');
+	assert.equal(v.files.size, 3);
+	// the user deleted the note: not recreated
+	synced['5'].path = '';
+	r = await syncLinks([link({ updatedAt: '2026-12-06T00:00:00.000Z' })], base, synced, v.port, src, 'https://lw', md);
+	assert.deepEqual([r.created, r.updated, r.skipped], [0, 0, 1]);
+});
+
+test('sync: a template or content setting change updates notes; no archive request without a readable archive', async () => {
+	const v = memVault();
+	let archiveCalls = 0;
+	const src = { highlights: async () => [], readableHtml: async () => { archiveCalls++; return '<p>Body</p>'; } };
+	const synced: Record<string, SyncedRecord> = {};
+	await syncLinks([link({ readable: null })], { ...base, includeContent: false }, synced, v.port, src, 'https://lw', md);
+	let r = await syncLinks([link({ readable: null })], { ...base, includeContent: false }, synced, v.port, src, 'https://lw', md);
+	assert.equal(r.skipped, 1);
+	r = await syncLinks([link({ readable: null })], { ...base, includeContent: true }, synced, v.port, src, 'https://lw', md);
+	assert.equal(r.updated, 1);
+	assert.equal(archiveCalls, 0);
+	r = await syncLinks([link()], { ...base, includeContent: true, noteTemplate: '{{title}}\n{{content}}' }, synced, v.port, src, 'https://lw', md);
+	assert.equal(r.updated, 1);
+	assert.equal(archiveCalls, 1);
+});
+
+test('sync: checkpoint saves every 25 written notes', async () => {
+	const v = memVault();
+	let saves = 0;
+	const src = { highlights: async () => [], readableHtml: async () => '' };
+	const links = Array.from({ length: 60 }, (_, i) => link({ id: i + 1, name: 'n' + i }));
+	await syncLinks(links, base, {}, v.port, src, '', md, undefined, async () => { saves++; });
+	assert.equal(saves, 2);
 });
 
 const LW_URL = process.env.LW_URL, LW_TOKEN = process.env.LW_TOKEN;

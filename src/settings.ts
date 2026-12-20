@@ -51,7 +51,7 @@ export class LinkwardenSettingTab extends PluginSettingTab {
 	private sections(): Section[] {
 		const s = this.plugin.settings;
 		const save = async () => this.plugin.saveSettings();
-		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced links. Forgetting them makes the next sync treat every link as new (existing notes with the same name get an id suffix instead of being overwritten).`;
+		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced links. Forgetting them makes the next sync treat every link as new: notes this plugin wrote are recognised by their linkwarden_id and reused; other files with the same name are never overwritten. Deleted notes will be created again.`;
 		return [
 			{ heading: 'Connection', rows: [
 				{ name: 'Access token', desc: 'Create one in Linkwarden under Settings > Access Tokens and choose "Never" as expiry (tokens otherwise expire after a week). ' +
@@ -75,7 +75,7 @@ export class LinkwardenSettingTab extends PluginSettingTab {
 				{ name: 'Only links with highlights', render: (st) => st.addToggle((t) => t.setValue(s.onlyWithHighlights).onChange(async (v) => { s.onlyWithHighlights = v; await save(); })) },
 				{ name: 'Include the article text', desc: 'Adds the readable version Linkwarden preserved ({{content}}). Links without a readable archive get an empty {{content}}.', render: (st) => st
 					.addToggle((t) => t.setValue(s.includeContent).onChange(async (v) => { s.includeContent = v; await save(); })) },
-				{ name: 'When a link changes in Linkwarden', desc: '"Update the note" rewrites it from the template when the link or its highlights change. "Keep my note" never overwrites a note after it is created (your edits are safe).', render: (st) => st
+				{ name: 'When a link changes in Linkwarden', desc: '"Update the note" rewrites it from the template when the link, its highlights or your template change. "Keep my note" never overwrites a note after it is created (your edits are safe). Notes you delete are not created again.', render: (st) => st
 					.addDropdown((d) => d.addOptions({ update: 'Update the note', 'create-once': 'Keep my note' })
 						.setValue(s.updateMode).onChange(async (v) => { s.updateMode = v as UpdateMode; await save(); })) },
 				{ name: 'Sync when Obsidian starts', render: (st) => st.addToggle((t) => t.setValue(s.syncOnStartup).onChange(async (v) => { s.syncOnStartup = v; await save(); })) },
@@ -106,7 +106,7 @@ export class LinkwardenSettingTab extends PluginSettingTab {
 					.addButton((b) => {
 						b.setButtonText('Forget');
 						if (requireApiVersion('1.13.0')) b.setDestructive(); else b.setWarning();
-						b.onClick(async () => { s.synced = {}; await save(); st.setDesc(forgetDesc()); });
+						b.onClick(async () => { for (const k of Object.keys(s.synced)) delete s.synced[k]; await save(); st.setDesc(forgetDesc()); });
 					}) },
 			] },
 		];

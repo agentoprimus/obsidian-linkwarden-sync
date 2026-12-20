@@ -24,6 +24,23 @@ export default class LinkwardenSyncPlugin extends Plugin {
 		if (this.settings.syncOnStartup) {
 			this.app.workspace.onLayoutReady(() => { void this.sync(true); });
 		}
+		// Keep track of notes the user moves, renames or deletes, so a sync never recreates them at the old path.
+		// Folders too: a moved folder moves the paths of all synced notes inside it.
+		this.registerEvent(this.app.vault.on('rename', (f, oldPath) => {
+			let changed = false;
+			for (const r of Object.values(this.settings.synced)) {
+				if (r.path === oldPath) { r.path = f.path; changed = true; }
+				else if (r.path.startsWith(oldPath + '/')) { r.path = f.path + r.path.slice(oldPath.length); changed = true; }
+			}
+			if (changed) void this.saveSettings();
+		}));
+		this.registerEvent(this.app.vault.on('delete', (f) => {
+			let changed = false;
+			for (const r of Object.values(this.settings.synced)) {
+				if (r.path && (r.path === f.path || r.path.startsWith(f.path + '/'))) { r.path = ''; changed = true; }
+			}
+			if (changed) void this.saveSettings();
+		}));
 		this.scheduleAutoSync();
 	}
 
@@ -83,6 +100,10 @@ export default class LinkwardenSyncPlugin extends Plugin {
 				}
 			},
 			exists: async (p) => !!vault.getAbstractFileByPath(normalizePath(p)),
+			read: async (p) => {
+				const f = vault.getAbstractFileByPath(normalizePath(p));
+				return f instanceof TFile ? vault.cachedRead(f) : '';
+			},
 			write: async (p, text) => {
 				const path = normalizePath(p);
 				const f = vault.getAbstractFileByPath(path);
@@ -125,8 +146,8 @@ export default class LinkwardenSyncPlugin extends Plugin {
 				onlyWithHighlights: s.onlyWithHighlights, includeContent: s.includeContent, updateMode: s.updateMode,
 				fileNameTemplate: s.fileNameTemplate, noteTemplate: await this.noteTemplate(), tagPrefix: s.tagPrefix,
 			}, s.synced, this.vaultPort(), client, s.serverUrl, htmlToMarkdown,
-			(done, total) => notice?.setMessage(`Linkwarden: checking link ${done} of ${total}…`));
-			await this.saveSettings();
+			(done, total) => notice?.setMessage(`Linkwarden: checking link ${done} of ${total}…`),
+			() => this.saveSettings());
 			const msg = `Linkwarden: ${r.created} new, ${r.updated} updated, ${r.skipped} unchanged` + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
 			r.errors.forEach((e) => console.error('[linkwarden-sync]', e));
 			notice?.hide();
@@ -139,6 +160,7 @@ export default class LinkwardenSyncPlugin extends Plugin {
 			if (!quiet || m !== this.lastQuietError) new Notice('Linkwarden: ' + m, 10000);
 			if (quiet) this.lastQuietError = m;
 		} finally {
+			await this.saveSettings(); // also after errors: keeps the records of notes already written
 			this.running = false;
 		}
 	}

@@ -17,7 +17,8 @@ Save and highlight in Linkwarden, write in Obsidian. Not affiliated with Linkwar
 - Filters: only some **collections**, only links with certain **tags**, skip tags, or **only links with highlights**.
 - Your own note template (a note in your vault) and file name template, with variables like `{{title}}`, `{{collection}}`, `{{tags}}`, `{{highlights}}`, `{{content}}`.
 - Folder can use variables: `Linkwarden/{{collection}}`, `Linkwarden/{{created_year}}`, `Linkwarden/{{first_tag}}`.
-- Two modes: **Update the note** (default) when the link or its highlights change, or **Keep my note** (never overwrites a note once created, so your edits are safe).
+- Two modes: **Update the note** (default) when the link, its highlights or your template change, or **Keep my note** (never overwrites a note once created, so your edits are safe).
+- Safe with your files: never overwrites a file it didn't write, follows notes you move or rename, and doesn't recreate notes you delete.
 - Command on a synced note: **Open this link in Linkwarden**.
 - Optional sync on startup and every N minutes in the background (quiet: a notice only when notes changed).
 - Not desktop-only (uses Obsidian's own request API). Tested on desktop and in Obsidian's mobile emulation, not yet on a real phone.
