@@ -142,5 +142,6 @@ test('live: against a local Linkwarden', { skip: !(LW_URL && LW_TOKEN) }, async 
 	assert.equal(r.created, links.length);
 	const withHl = [...v.files.values()].find((t) => t.includes('> '));
 	assert.ok(withHl, 'a note contains a highlight');
+	if (process.env.LW_EXPECT_CONTENT) assert.ok([...v.files.values()].some((t) => t.includes(process.env.LW_EXPECT_CONTENT!)), 'readable archive text in a note');
 	console.log('live notes:', [...v.files.keys()].join(', '));
 });
