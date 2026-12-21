@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-linkwarden-sync",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Sync links and highlights from Linkwarden into Obsidian notes",
 	"main": "main.js",
 	"type": "module",

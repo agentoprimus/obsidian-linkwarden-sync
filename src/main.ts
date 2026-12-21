@@ -140,9 +140,19 @@ export default class LinkwardenSyncPlugin extends Plugin {
 		return hit ? Number(hit[0]) : null;
 	}
 
+	/** Save progress during a long sync, at most every 30 s: Obsidian empties data.json before rewriting it, so if the app is
+	 * killed at that moment the settings are lost. Frequent saves would make that likely. */
+	private lastCheckpoint = 0;
+	private async checkpoint() {
+		if (Date.now() - this.lastCheckpoint < 30000) return;
+		this.lastCheckpoint = Date.now();
+		await this.saveSettings();
+	}
+
 	async sync(quiet = false) {
 		if (this.running) { if (!quiet) new Notice('Linkwarden: a sync is already running.'); return; }
 		this.running = true;
+		this.lastCheckpoint = Date.now();
 		const s = this.settings;
 		const notice = quiet ? null : new Notice('Linkwarden: syncing…', 0);
 		try {
@@ -154,7 +164,7 @@ export default class LinkwardenSyncPlugin extends Plugin {
 				fileNameTemplate: s.fileNameTemplate, noteTemplate: await this.noteTemplate(), tagPrefix: s.tagPrefix,
 			}, s.synced, this.vaultPort(), client, s.serverUrl, htmlToMarkdown,
 			(done, total) => notice?.setMessage(`Linkwarden: checking link ${done} of ${total}…`),
-			() => this.saveSettings());
+			() => this.checkpoint());
 			const msg = `Linkwarden: ${r.created} new, ${r.updated} updated, ${r.skipped} unchanged` + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
 			r.errors.forEach((e) => console.error('[linkwarden-sync]', e));
 			notice?.hide();
