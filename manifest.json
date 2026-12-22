@@ -1,7 +1,7 @@
 {
 	"id": "linkwarden-sync",
 	"name": "Linkwarden Sync",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"minAppVersion": "1.4.0",
 	"description": "Sync links, highlights, tags and collections from your Linkwarden server into notes.",
 	"author": "Agent Oprimus",

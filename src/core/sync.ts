@@ -214,7 +214,7 @@ export async function syncLinks(
 			} else {
 				const current = await vault.read(path);
 				if (hashText(current) === hashText(text)) { synced[id] = record(path); r.skipped++; continue; }
-				const untouched = force || (prev.hash ? hashText(current) === prev.hash : sameText(current, text, vars.synced_date));
+				const untouched = force || (prev.hash ? hashText(current) === prev.hash : sameText(current, noteText({ ...vars, synced_date: '\u0001' }, settings.noteTemplate), '\u0001'));
 				if ((keep && !lateText && !force) || !untouched || !(await vault.replace(path, text, hashText(current)))) {
 					// The user edited this note (or we can't tell): never overwrite it.
 					const news = !keep && prev.signature !== sig;
