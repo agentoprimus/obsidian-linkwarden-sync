@@ -97,6 +97,9 @@ export default class LinkwardenSyncPlugin extends Plugin {
 		const data = (await this.loadData()) as Partial<PluginSettings> | null;
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, data ?? {});
 		this.settings.synced ??= {};
+		// Early versions did not notice moves, so a later note could get the same path: it belongs to the newest record.
+		const last = new Map(Object.entries(this.settings.synced).map(([k, r]) => [r.path, k]));
+		for (const [k, r] of Object.entries(this.settings.synced)) if (r.path && last.get(r.path) !== k) r.path = '';
 	}
 
 	async saveSettings() {
