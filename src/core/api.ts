@@ -34,6 +34,9 @@ export class LinkwardenClient {
 		if (res.status !== 200) {
 			throw new LinkwardenError(`Linkwarden returned HTTP ${res.status} for ${path}` + (typeof msg === 'string' ? `: ${msg}` : ''), res.status);
 		}
+		if (!res.json || typeof res.json !== 'object') {
+			throw new LinkwardenError('The server answered, but not like Linkwarden does. Check the server URL (a login page or proxy in front of it can cause this).', 200);
+		}
 		return res.json as T;
 	}
 
@@ -67,14 +70,15 @@ export class LinkwardenClient {
 		return Array.isArray(r.response) ? r.response : [];
 	}
 
-	/** Readable (Readability) archive of a link as HTML, or '' when the server has none. */
+	/** Readable (Readability) archive of a link as HTML, or '' when the server has none. Throws when the request failed. */
 	async readableHtml(linkId: number): Promise<string> {
 		const res = await this.http({
 			url: `${this.serverUrl}/api/v1/archives/${linkId}?format=3`,
 			method: 'GET',
 			headers: { Authorization: 'Bearer ' + this.token },
 		});
-		if (res.status !== 200) return '';
+		if (res.status === 404 || res.status === 400) return '';
+		if (res.status !== 200) throw new LinkwardenError(`Linkwarden returned HTTP ${res.status} for the article text`, res.status);
 		const j = res.json as { content?: string } | null;
 		return typeof j?.content === 'string' ? j.content : '';
 	}

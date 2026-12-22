@@ -51,7 +51,7 @@ export class LinkwardenSettingTab extends PluginSettingTab {
 	private sections(): Section[] {
 		const s = this.plugin.settings;
 		const save = async () => this.plugin.saveSettings();
-		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced links. Forgetting them makes the next sync treat every link as new: notes this plugin wrote are found again by their linkwarden_id (also if you moved or renamed them) and reused; other files with the same name are never overwritten. Deleted notes will be created again.`;
+		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced links. The next sync then checks every link again: notes you deleted are created again, notes you did not touch are refreshed, and notes you edited stay as they are.`;
 		return [
 			{ heading: 'Connection', rows: [
 				{ name: 'Access token', desc: 'Create one in Linkwarden under Settings > Access Tokens and choose "Never" as expiry (tokens otherwise expire after a week). ' +
@@ -75,7 +75,7 @@ export class LinkwardenSettingTab extends PluginSettingTab {
 				{ name: 'Only links with highlights', render: (st) => st.addToggle((t) => t.setValue(s.onlyWithHighlights).onChange(async (v) => { s.onlyWithHighlights = v; await save(); })) },
 				{ name: 'Include the article text', desc: 'Adds the readable version Linkwarden preserved ({{content}}). Links without a readable archive get an empty {{content}}.', render: (st) => st
 					.addToggle((t) => t.setValue(s.includeContent).onChange(async (v) => { s.includeContent = v; await save(); })) },
-				{ name: 'When a link changes in Linkwarden', desc: '"Update the note" rewrites it from the template when the link, its highlights or your template change. "Keep my note" never overwrites a note after it is created (your edits are safe). Notes you delete are not created again.', render: (st) => st
+				{ name: 'When a link changes in Linkwarden', desc: '"Update the note" rewrites it from the template when the link, its highlights or your template change, unless you edited the note: then it is left alone. "Keep my note" does not change a note after it is created. Notes you delete are not created again.', render: (st) => st
 					.addDropdown((d) => d.addOptions({ update: 'Update the note', 'create-once': 'Keep my note' })
 						.setValue(s.updateMode).onChange(async (v) => { s.updateMode = v as UpdateMode; await save(); })) },
 				{ name: 'Sync when Obsidian starts', render: (st) => st.addToggle((t) => t.setValue(s.syncOnStartup).onChange(async (v) => { s.syncOnStartup = v; await save(); })) },
@@ -90,7 +90,7 @@ export class LinkwardenSettingTab extends PluginSettingTab {
 			{ heading: 'Notes', rows: [
 				{ name: 'File name template', desc: 'Variables like {{title}}, {{created_date}}, {{domain}}, {{id}}. Unsafe characters are removed.', render: (st) => st
 					.addText((t) => t.setValue(s.fileNameTemplate).onChange(async (v) => { s.fileNameTemplate = v || DEFAULT_FILENAME_TEMPLATE; await save(); })) },
-				{ name: 'Note template file', desc: 'Optional: path to a note in your vault used as the template. Leave empty for the built-in template.', render: (st) => st
+				{ name: 'Note template file', desc: 'Optional: path to a note in your vault used as the template. Leave empty for the built-in template. Keep "linkwarden_id: {{id}}" in its front matter, so the plugin can find notes you move.', render: (st) => st
 					.addText((t) => t.setPlaceholder('Templates/Linkwarden.md').setValue(s.noteTemplateFile).onChange(async (v) => { s.noteTemplateFile = v.trim(); await save(); })) },
 				{ name: 'Tag prefix', desc: 'Optional, e.g. "lw/" turns tag "news" into #lw/news.', render: (st) => st
 					.addText((t) => t.setValue(s.tagPrefix).onChange(async (v) => { s.tagPrefix = v.trim(); await save(); })) },
@@ -102,11 +102,11 @@ export class LinkwardenSettingTab extends PluginSettingTab {
 				} },
 			] },
 			{ heading: 'Maintenance', rows: [
-				{ name: 'Forget synced links', desc: forgetDesc(), render: (st) => st
+				{ name: 'Check everything again', desc: forgetDesc(), render: (st) => st
 					.addButton((b) => {
-						b.setButtonText('Forget');
+						b.setButtonText('Start over');
 						if (requireApiVersion('1.13.0')) b.setDestructive(); else b.setWarning();
-						b.onClick(async () => { for (const k of Object.keys(s.synced)) delete s.synced[k]; await save(); st.setDesc(forgetDesc()); });
+						b.onClick(async () => { await this.plugin.startOver(); st.setDesc(forgetDesc()); });
 					}) },
 			] },
 		];

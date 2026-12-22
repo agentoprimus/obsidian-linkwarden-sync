@@ -17,8 +17,9 @@ Save and highlight in Linkwarden, write in Obsidian. Not affiliated with Linkwar
 - Filters: only some **collections**, only links with certain **tags**, skip tags, or **only links with highlights**.
 - Your own note template (a note in your vault) and file name template, with variables like `{{title}}`, `{{collection}}`, `{{tags}}`, `{{highlights}}`, `{{content}}`.
 - Folder can use variables: `Linkwarden/{{collection}}`, `Linkwarden/{{created_year}}`, `Linkwarden/{{first_tag}}`.
-- Two modes: **Update the note** (default) when the link, its highlights or your template change, or **Keep my note** (never overwrites a note once created, so your edits are safe).
-- Safe with your files: never overwrites a file it didn't write, follows notes you move or rename, and doesn't recreate notes you delete.
+- Two modes: **Update the note** (default) when the link, its highlights or your template change, or **Keep my note** (a note is not changed after it is created; only article text that Linkwarden had not finished saving is added once).
+- **Your edits are safe in both modes.** Once you change a note, the plugin leaves it alone and tells you when the link has changed in Linkwarden. To take over the new version, run **Discard my edits and update this note from Linkwarden** on that note. If you sync your vault between devices, sync the plugin settings too (`data.json`); otherwise a note updated on one device can look edited on another and is then left alone. (Versions before 0.2.0 did overwrite edited notes in the default mode.)
+- Never overwrites a file it didn't write, follows notes you move or rename (also while Obsidian is closed, by their `linkwarden_id`), and doesn't recreate notes you delete.
 - Command on a synced note: **Open this link in Linkwarden**.
 - Optional sync on startup and every N minutes in the background (quiet: a notice only when notes changed).
 - Not desktop-only (uses Obsidian's own request API). Tested on desktop and in Obsidian's mobile emulation, not yet on a real phone.
@@ -31,7 +32,7 @@ Save and highlight in Linkwarden, write in Obsidian. Not affiliated with Linkwar
 For the article text, Linkwarden must have preserved a readable version of the link (its default for new links).
 
 ## Template variables
-`title`, `title_yaml`, `url`, `url_yaml`, `domain`, `linkwarden_link`, `linkwarden_link_yaml`, `description`, `collection`, `collection_yaml`, `tags`, `tags_yaml`, `tag_names`, `first_tag`, `type`, `created_date`, `created_year`, `created_month`, `updated_at`, `highlights`, `highlight_count`, `content`, `id`, `synced_date`. Use the `*_yaml` variants inside front matter. The built-in template is shown in the plugin settings.
+`title`, `title_yaml`, `url`, `url_yaml`, `domain`, `linkwarden_link`, `linkwarden_link_yaml`, `description`, `collection`, `collection_yaml`, `tags`, `tags_yaml`, `tag_names`, `first_tag`, `type`, `created_date`, `created_year`, `created_month`, `updated_at`, `highlights`, `highlight_count`, `content`, `id`, `synced_date`. Use the `*_yaml` variants inside front matter. The built-in template is shown in the plugin settings. Keep `linkwarden_id: {{id}}` in the front matter of your own template: the plugin uses it to find notes you moved.
 
 ## Privacy and network use
 The plugin only connects to the Linkwarden server you enter, using its REST API (`/api/v1/search`, `/api/v1/links/<id>/highlights`, `/api/v1/archives/<id>`). It only reads; it never changes anything in Linkwarden. No telemetry, no other services. Inside your vault it only reads front matter (Obsidian's metadata cache) to find notes it wrote earlier by their `linkwarden_id`, for example after you moved them. The access token is stored in this plugin's data file inside your vault (`.obsidian/plugins/linkwarden-sync/data.json`), like other Obsidian plugins' settings.

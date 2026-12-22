@@ -1,7 +1,8 @@
 // Sync engine, independent of Obsidian: decides which links become / update notes.
 import type { LinkwardenHighlight, LinkwardenLink } from './types';
 import { linkVariables, noteFileName, noteText, type HtmlToMarkdown } from './note';
-import { renderTemplate, sanitizeFileName } from './text';
+import { LinkwardenError } from './api';
+import { hashText, plain, renderTemplate, sameText, sanitizeFileName } from './text';
 
 export type UpdateMode = 'create-once' | 'update';
 
@@ -18,18 +19,27 @@ export interface SyncSettings {
 	tagPrefix: string;
 }
 
-/** What the plugin remembers per synced link (kept in plugin data). */
+/** What the plugin remembers per synced link (kept in plugin data). Fields marked optional are missing in records written before 0.2.0. */
 export interface SyncedRecord {
 	path: string; // '' after the user deleted the note: never recreated
 	signature: string; // link updatedAt + highlight ids/updatedAt + output settings: changes when any of them changes
+	hash?: string; // hash of the text we last wrote; a different text on disk means the user edited the note
+	created?: string; // the link's createdAt: after a move to another server the same id is a different link
+	text?: boolean; // the note has the article text; false = it was wanted, but Linkwarden did not have it yet
+	kept?: string; // signature of the change we did not apply because the user edited the note
+	at?: [number, number]; // where the article text is in the note, to keep it when the server no longer has it
 }
 
 export interface VaultPort {
-	ensureFolder(path: string): Promise<void>;
-	exists(path: string): Promise<boolean>;
-	write(path: string, text: string): Promise<void>;
-	read?(path: string): Promise<string>; // to recognise a note this plugin wrote earlier (front matter linkwarden_id)
-	findNote?(linkId: number): string | null; // path of a note anywhere in the vault whose front matter has this linkwarden_id
+	ensureFolder(path: string): Promise<string>; // returns the folder's real path (its case can differ on macOS and Windows)
+	exists(path: string): Promise<boolean>; // is the name taken? (on macOS and Windows also when only the case differs)
+	isNote(path: string): boolean; // exactly this path is a file in the vault
+	create(path: string, text: string): Promise<void>;
+	/** Replace the text only if the current text still has this hash; false = it changed in the meantime. */
+	replace(path: string, text: string, expectedHash: string): Promise<boolean>;
+	read(path: string): Promise<string>;
+	/** Path of a note anywhere in the vault with this linkwarden_id. Its url must match too; a note without one counts only if needUrl is false. */
+	findNote?(linkId: number, url: string, needUrl: boolean): string | null;
 }
 
 export interface SourcePort {
@@ -41,6 +51,7 @@ export interface SyncResult {
 	created: number;
 	updated: number;
 	skipped: number;
+	kept: number; // changed in Linkwarden, but the user edited the note
 	errors: string[];
 }
 
@@ -68,7 +79,16 @@ export function signature(l: LinkwardenLink, hs: LinkwardenHighlight[], key = ''
 	return [l.updatedAt, ...hs.map((h) => `${h.id}:${h.updatedAt}`).sort(), key].join('|');
 }
 
-const ownsNote = (text: string, id: number) => new RegExp(`^linkwarden_id:\\s*"?${id}"?\\s*$`, 'm').test(text);
+/** Our note for this link? Looks only at the front matter: the id must match, and the url too if there is one. */
+export function ownsNote(text: string, id: number, url: string, needUrl = false): boolean {
+	const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
+	if (!new RegExp(`^linkwarden_id:\\s*["']?${id}["']?\\s*$`, 'm').test(fm)) return false;
+	const u = /^url:\s*(.+?)\s*$/m.exec(fm)?.[1];
+	if (u === undefined) return !needUrl;
+	return u.replace(/^(["'])(.*)\1$/, '$2') === url || u === JSON.stringify(url);
+}
+
+const hasText = (l: LinkwardenLink) => !!l.readable && l.readable !== 'unavailable';
 
 export function linkFolder(folderTemplate: string, vars: Record<string, string>): string {
 	if (!folderTemplate.includes('{{')) return folderTemplate;
@@ -93,56 +113,123 @@ export async function syncLinks(
 	serverUrl: string,
 	htmlToMd: HtmlToMarkdown,
 	onProgress?: (done: number, total: number) => void,
-	onCheckpoint?: () => Promise<void> // called every 25 written notes, so an interrupted sync keeps its records
+	onCheckpoint?: () => Promise<void>, // called every 25 written notes, so an interrupted sync keeps its records
+	cancelled?: () => boolean, // the plugin was switched off
+	discardEditsIn?: string // the user asked to replace this note, edits included; links must hold only its link
 ): Promise<SyncResult> {
-	const r: SyncResult = { created: 0, updated: 0, skipped: 0, errors: [] };
+	const r: SyncResult = { created: 0, updated: 0, skipped: 0, kept: 0, errors: [] };
 	const templated = settings.folder.includes('{{');
-	if (!templated) await vault.ensureFolder(settings.folder);
-	const todo = links.filter((l) => passesFilters(l, settings));
+	const fixedFolder = templated ? '' : await vault.ensureFolder(settings.folder);
+	const todo = discardEditsIn ? links : links.filter((l) => passesFilters(l, settings));
 	r.skipped += links.length - todo.length;
 	const key = outputKey(settings);
-	let done = 0, written = 0;
+	const keep = settings.updateMode === 'create-once';
+	let done = 0, written = 0, noAnswer = 0;
 	for (const l of todo) {
+		if (cancelled?.()) break;
 		onProgress?.(++done, todo.length);
 		try {
-			const id = String(l.id);
-			let prev = synced[id];
-			if (prev && prev.path === '') { r.skipped++; continue; } // the user deleted this note
-			if (prev && settings.updateMode === 'create-once') { r.skipped++; continue; }
+			const id = String(l.id), url = l.url ?? '', created = l.createdAt ?? '';
+			let prev: SyncedRecord | undefined = synced[id];
+			// Same id but another creation date: the user moved to another Linkwarden server. Leave the old note alone.
+			const otherLink = !!prev?.created && !!created && prev.created !== created;
+			if (otherLink) prev = undefined;
+			const force = discardEditsIn !== undefined;
+			if (force) {
+				// Only a note that certainly belongs to this link: the one we recorded, or one with the same id and url.
+				if (!(prev?.created && prev.path === discardEditsIn) && !ownsNote(await vault.read(discardEditsIn), l.id, url, true)) {
+					throw new Error('this note does not belong to that link, so it was not changed');
+				}
+				prev = { ...prev, path: discardEditsIn, signature: '' };
+			}
+			if (prev && (!prev.path || !vault.isNote(prev.path))) {
+				// Deleted or moved, maybe while Obsidian was closed (or the note has not arrived from another device yet).
+				const found = vault.findNote?.(l.id, url, false);
+				if (!found) { r.skipped++; continue; }
+				prev = { ...prev, path: found };
+				synced[id] = prev;
+			}
+			// "Keep my note" still adds the article text once, if Linkwarden had not finished saving it when the note was created.
+			const lateText = !!prev && prev.text === false && settings.includeContent && hasText(l);
+			if (prev && keep && !lateText && !force) { r.skipped++; continue; }
 			// Highlights don't change a link's updatedAt, so they are fetched for every link we may write.
 			const hs = await source.highlights(l.id);
-			if (settings.onlyWithHighlights && hs.length === 0) { r.skipped++; continue; }
+			if (settings.onlyWithHighlights && hs.length === 0 && !prev) { r.skipped++; continue; }
 			const sig = signature(l, hs, key);
-			if (prev && prev.signature === sig) { r.skipped++; continue; }
-			const html = settings.includeContent && l.readable && l.readable !== 'unavailable' ? await source.readableHtml(l.id) : '';
-			const vars = linkVariables(l, hs, serverUrl, htmlToMd, settings.tagPrefix, html);
-			if (!prev) {
-				const found = vault.findNote?.(l.id); // e.g. after "Forget": the note may have been moved or renamed
-				if (found) prev = { path: found, signature: '' };
-				if (prev && settings.updateMode === 'create-once') { synced[id] = { path: prev.path, signature: sig }; r.skipped++; continue; }
+			if (prev && !force) {
+				if (prev.kept === sig) {
+					// Left alone earlier because of edits. Go on only if the user has undone them.
+					if (!prev.hash || hashText(await vault.read(prev.path)) !== prev.hash) { r.skipped++; continue; }
+				} else if (prev.signature === sig && prev.hash && !lateText) { r.skipped++; continue; }
 			}
+			const html = settings.includeContent && hasText(l) ? await source.readableHtml(l.id) : '';
+			noAnswer = 0;
+			if (lateText && keep && !html && !force) { r.skipped++; continue; }
+			const vars = linkVariables(l, hs, serverUrl, htmlToMd, settings.tagPrefix, html);
+			if (prev?.text && settings.includeContent && !html) {
+				// The server has no article text any more (it is being saved again, or the site is gone): keep the text in the note.
+				const old = plain(await vault.read(prev.path));
+				if (!prev.at || hashText(old) !== prev.hash) {
+					if (force) throw new Error('Linkwarden no longer has the article text, and it would be lost, so the note was not changed');
+					r.skipped++;
+					continue;
+				}
+				vars.content = old.slice(prev.at[0], prev.at[0] + prev.at[1]);
+			}
+			const text = noteText(vars, settings.noteTemplate);
+			const record = (path: string): SyncedRecord => {
+				const rec: SyncedRecord = { path, signature: sig, hash: hashText(text), created };
+				if (settings.includeContent) {
+					rec.text = !!vars.content;
+					const c = plain(noteText({ c: vars.content ?? '' }, '{{c}}')), i = c ? plain(text).indexOf(c) : -1;
+					if (i >= 0) rec.at = [i, c.length];
+				}
+				return rec;
+			};
+
+			if (!prev) {
+				const found = vault.findNote?.(l.id, url, otherLink); // e.g. after "Forget": the note may have been moved or renamed
+				if (found) prev = { path: found, signature: '' };
+			}
+			if (cancelled?.()) break;
 			let path = prev?.path ?? '';
 			if (!prev) {
-				const folder = templated ? linkFolder(settings.folder, vars) : settings.folder;
-				if (templated) await vault.ensureFolder(folder);
+				const folder = templated ? await vault.ensureFolder(linkFolder(settings.folder, vars)) : fixedFolder;
 				const want = joinPath(folder, noteFileName(vars, settings.fileNameTemplate));
 				path = want;
 				// Never overwrite a file we don't know: adopt it only if it is our note for this link (after "Forget"
 				// or an interrupted sync), otherwise pick a free name.
 				for (let n = 1; await vault.exists(path); n++) {
-					if (vault.read && ownsNote(await vault.read(path), l.id)) {
+					if (ownsNote(await vault.read(path), l.id, url, otherLink)) {
 						prev = { path, signature: '' };
 						break;
 					}
 					path = want.replace(/\.md$/, n === 1 ? ` (${l.id}).md` : ` (${l.id}-${n}).md`);
 				}
-				if (prev && settings.updateMode === 'create-once') { synced[id] = { path, signature: sig }; r.skipped++; continue; }
 			}
-			await vault.write(path, noteText(vars, settings.noteTemplate));
-			synced[id] = { path, signature: sig };
-			if (prev) r.updated++; else r.created++;
+			if (!prev) {
+				await vault.create(path, text);
+				synced[id] = record(path);
+				r.created++;
+			} else {
+				const current = await vault.read(path);
+				if (hashText(current) === hashText(text)) { synced[id] = record(path); r.skipped++; continue; }
+				const untouched = force || (prev.hash ? hashText(current) === prev.hash : sameText(current, text, vars.synced_date));
+				if ((keep && !lateText && !force) || !untouched || !(await vault.replace(path, text, hashText(current)))) {
+					// The user edited this note (or we can't tell): never overwrite it.
+					const news = !keep && prev.signature !== sig;
+					synced[id] = { ...prev, path, kept: sig, created };
+					if (news) r.kept++; else r.skipped++;
+					continue;
+				}
+				synced[id] = record(path);
+				r.updated++;
+			}
 			if (onCheckpoint && ++written % 25 === 0) await onCheckpoint();
 		} catch (err) {
+			// Several links in a row without an answer, or a rejected token: the server is the problem, so stop. The records so far
+			// are kept and the next sync goes on. A single failure can be that link's own.
+			if (err instanceof LinkwardenError && (err.status === undefined || err.status === 401) && ++noAnswer >= 3) throw err;
 			r.errors.push(`#${l.id} ${l.name}: ${(err as Error).message}`);
 		}
 	}
