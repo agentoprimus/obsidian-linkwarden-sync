@@ -26,7 +26,7 @@ Save and highlight in Linkwarden, write in Obsidian. Not affiliated with Linkwar
 
 ## Setup
 1. In Linkwarden: **Settings > Access Tokens**, create a token. Choose **Never** as expiry, otherwise it stops working after a week.
-2. In Obsidian: install the plugin, open its settings, enter your Linkwarden address (e.g. `https://links.example.com`, or `https://cloud.linkwarden.app`) and the token. Click **Test connection**.
+2. In Obsidian: install the plugin, open its settings, enter your Linkwarden address (e.g. `https://links.example.com`, or `https://cloud.linkwarden.app`) and the token. Click **Test connection**. Tested with Linkwarden 2.17 and 2.18.
 3. Run **Linkwarden Sync: Sync links** from the command palette or the ribbon icon.
 
 For the article text, Linkwarden must have preserved a readable version of the link (its default for new links).

@@ -1,4 +1,4 @@
-// Shapes of the Linkwarden API objects we use (checked against Linkwarden 2.17, /api/v1/search and /api/v1/links/{id}/highlights).
+// Shapes of the Linkwarden API objects we use (checked against Linkwarden 2.17 and 2.18, /api/v1/search and /api/v1/links/{id}/highlights).
 export interface LinkwardenTag {
 	id: number;
 	name: string;
