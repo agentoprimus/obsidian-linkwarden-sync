@@ -11,6 +11,8 @@ export default class LinkwardenSyncPlugin extends Plugin {
 	private unloaded = false;
 	private atStart: Record<string, SyncedRecord> = {}; // the records when the running sync started
 	private autoSyncTimer: number | null = null;
+	private later = 0; // a background sync put off while settings are typed
+	private insist = { path: '', at: 0 }; // "Discard my edits" was refused for this note; a second time in a row means the user is sure
 	settingsTyped = 0; // when a setting was last changed in the settings tab
 	private lastQuietError = ''; // background syncs show the same error once, not every interval
 
@@ -42,6 +44,7 @@ export default class LinkwardenSyncPlugin extends Plugin {
 			for (const r of Object.values(this.settings.synced)) {
 				if (r.path === oldPath) { r.path = f.path; changed = true; }
 				else if (r.path.startsWith(oldPath + '/')) { r.path = f.path + r.path.slice(oldPath.length); changed = true; }
+				if (r.was === oldPath || r.was?.startsWith(oldPath + '/')) { r.was = f.path + r.was.slice(oldPath.length); changed = true; }
 			}
 			if (changed) void this.saveSettings();
 		}));
@@ -57,6 +60,7 @@ export default class LinkwardenSyncPlugin extends Plugin {
 
 	onunload() {
 		if (this.running) void this.saveSettings(); // the records so far
+		window.clearTimeout(this.later);
 		this.unloaded = true; // a running sync stops at the next link and no longer saves over newer settings
 	}
 
@@ -88,6 +92,7 @@ export default class LinkwardenSyncPlugin extends Plugin {
 		if (this.autoSyncTimer !== null) window.clearInterval(this.autoSyncTimer);
 		this.autoSyncTimer = null;
 		const min = this.settings.autoSyncMinutes;
+		if (!(min > 0)) window.clearTimeout(this.later);
 		if (min > 0) {
 			this.autoSyncTimer = window.setInterval(() => { if (!this.running) void this.sync(true); }, Math.min(min, 30_000) * 60_000); // longer timers overflow
 			this.registerInterval(this.autoSyncTimer);
@@ -222,7 +227,9 @@ export default class LinkwardenSyncPlugin extends Plugin {
 	async sync(quiet = false, discard?: { id: number; path: string }) {
 		if (this.running) { if (!quiet) new Notice('Linkwarden: a sync is already running.'); return; }
 		// Not while settings are being typed: a half-typed address must not get the password, and a half-typed folder no notes.
-		if (quiet && Date.now() - this.settingsTyped < 60_000) return;
+		if (this.unloaded) return;
+		const wait = quiet ? this.settingsTyped + 60_000 - Date.now() : 0;
+		if (wait > 0) { window.clearTimeout(this.later); this.later = window.setTimeout(() => { void this.sync(true); }, wait); return; }
 		this.running = true;
 		this.lastCheckpoint = Date.now();
 		this.atStart = { ...this.settings.synced };
@@ -243,12 +250,13 @@ export default class LinkwardenSyncPlugin extends Plugin {
 			}, s.synced, this.vaultPort(), client, s.serverUrl, htmlToMarkdown,
 			(done, total) => notice?.setMessage(`Linkwarden: checking link ${done} of ${total}…`),
 			() => this.checkpoint(),
-			() => this.unloaded, discard?.path);
+			() => this.unloaded, discard?.path, !!discard && this.insist.path === discard.path && Date.now() - this.insist.at < 60_000);
+			if (discard) this.insist = { path: r.errors.some((e) => e.includes('run the command again')) ? discard.path : '', at: Date.now() };
 			if (this.unloaded) { notice?.hide(); return; }
 			const msg = `Linkwarden: ${r.created} new, ${r.updated} updated, ${r.skipped} unchanged` + (r.kept ? `, ${r.kept} changed in Linkwarden but left alone because the note has (or may have) your edits` : '') + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
 			r.errors.forEach((e) => console.error('[linkwarden-sync]', e));
 			notice?.hide();
-			if (!quiet || r.created || r.updated || r.kept || (r.errors.length && r.errors.join('\n') !== this.lastQuietError)) new Notice(msg, 8000);
+			if (!quiet || r.created || r.updated || r.kept || (r.errors.length && r.errors.join('\n') !== this.lastQuietError)) new Notice(discard && r.errors[0] ? `Linkwarden: ${r.errors[0]}` : msg, 8000);
 			this.lastQuietError = r.errors.join('\n');
 		} catch (e) {
 			notice?.hide();

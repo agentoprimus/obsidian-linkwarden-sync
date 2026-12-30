@@ -82,9 +82,8 @@ export function signature(l: LinkwardenLink, hs: LinkwardenHighlight[], key = ''
 
 /** Our note for this link? Looks only at the front matter: the id must match, and the url too if there is one. */
 export function ownsNote(text: string, id: number, url: string, needUrl = false): boolean {
-	const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
-	if (!new RegExp(`^linkwarden_id:\\s*["']?${id}["']?\\s*$`, 'm').test(fm)) return false;
-	const u = /^url:[ \t]*(\S.*?)[ \t]*$/m.exec(fm)?.[1];
+	if (!hasId(text, id)) return false;
+	const u = /^url:[ \t]*(\S.*?)[ \t]*$/m.exec(frontMatter(text))?.[1];
 	if (u === undefined) return !needUrl;
 	return u.replace(/^(["'])(.*)\1$/, '$2') === url || u === JSON.stringify(url);
 }
@@ -105,9 +104,33 @@ function joinPath(folder: string, name: string): string {
 	return f ? `${f}/${name}` : name;
 }
 
+const frontMatter = (text: string) => /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
+
+/** Does the note's front matter carry this article's id? */
+export function hasId(text: string, id: number): boolean {
+	return /^linkwarden_id:[ \t]*["']?([^"'\s]+)["']?[ \t]*$/m.exec(frontMatter(text))?.[1] === String(id);
+}
+
+/** Do notes from this template carry the id? ('' = built-in: yes.) Without it, the recorded path is all we have to know a note by. */
+const writesId = (template: string) => !template || /^linkwarden_id:/m.test(frontMatter(template));
+
+/** Is the file at the record's path still this article's note, and not another file that took its name? */
+export function isStillOurs(text: string, rec: SyncedRecord, noteTemplate: string, id: number): boolean {
+	return (!!rec.hash && hashText(text) === rec.hash) || hasId(text, id) || !writesId(noteTemplate);
+}
+
+const writesText = (template: string) => !template || /\{\{\s*content/.test(template);
+
+/** Could replacing the note lose article text the server no longer has? Unknown for notes of older versions: then the user may insist. */
+function textAtRisk(prev: SyncedRecord | undefined, noteTemplate: string, anyway: boolean): boolean {
+	if (!writesText(noteTemplate)) return !!prev?.text && !anyway; // the text is from an earlier template
+	return prev?.text ?? !anyway;
+}
+const INSIST = ' To replace it anyway, run the command again within a minute.';
+
 /** A note that is gone gives up its path, so that the next file with that name is not taken for it. */
-export function forgetLostPaths(synced: Record<string, SyncedRecord>, isNote: (path: string) => boolean): void {
-	for (const [k, r] of Object.entries(synced)) if (r.path && !isNote(r.path)) synced[k] = { ...r, path: '', was: r.path };
+export function forgetLostPaths(synced: Record<string, SyncedRecord>, noteTemplate: string, isNote: (path: string) => boolean): void {
+	if (writesId(noteTemplate)) for (const [k, r] of Object.entries(synced)) if (r.path && !isNote(r.path)) synced[k] = { ...r, path: '', was: r.path };
 }
 
 /** A note belongs to one article. `key` has just been found to own this one, so an older record that still points there is out of date. */
@@ -138,7 +161,8 @@ export async function syncLinks(
 	onProgress?: (done: number, total: number) => void,
 	onCheckpoint?: () => Promise<void>, // called every 25 written notes, so an interrupted sync keeps its records
 	cancelled?: () => boolean, // the plugin was switched off
-	discardEditsIn?: string // the user asked to replace this note, edits included; links must hold only its link
+	discardEditsIn?: string, // the user asked to replace this note, edits included; links must hold only its link
+	discardAnyway = false // also if we cannot tell whether article text is lost
 ): Promise<SyncResult> {
 	const r: SyncResult = { created: 0, updated: 0, skipped: 0, kept: 0, errors: [] };
 	const templated = settings.folder.includes('{{');
@@ -148,7 +172,7 @@ export async function syncLinks(
 	const key = outputKey(settings);
 	const keep = settings.updateMode === 'create-once';
 	let done = 0, written = 0, noAnswer = 0;
-	forgetLostPaths(synced, (p) => vault.isNote(p));
+	forgetLostPaths(synced, settings.noteTemplate, (p) => vault.isNote(p));
 	const claim = claimer(synced);
 	for (const l of todo) {
 		if (cancelled?.()) break;
@@ -162,7 +186,8 @@ export async function syncLinks(
 			const force = discardEditsIn !== undefined;
 			if (force) {
 				// Only a note that certainly belongs to this link: the one we recorded, or one with the same id and url.
-				if (!(prev?.created && prev.path === discardEditsIn) && !ownsNote(await vault.read(discardEditsIn), l.id, url, true)) {
+				const text = await vault.read(discardEditsIn);
+				if (!(prev?.created && prev.path === discardEditsIn && isStillOurs(text, prev, settings.noteTemplate, l.id)) && !ownsNote(text, l.id, url, true)) {
 					throw new Error('this note does not belong to that link, so it was not changed');
 				}
 				prev = { ...prev, path: discardEditsIn, signature: '' };
@@ -175,28 +200,33 @@ export async function syncLinks(
 				claim(found, id);
 				synced[id] = prev;
 			}
+			if (prev && !prev.created && !force) {
+				// A record from before 0.2.0. If the note's url contradicts, the user has moved to another server: leave the old note alone.
+				const text = await vault.read(prev.path);
+				if (hasId(text, l.id) && !ownsNote(text, l.id, url)) { r.skipped++; continue; }
+			}
 			// "Keep my note" still adds the article text once, if Linkwarden had not finished saving it when the note was created.
 			const lateText = !!prev && prev.text === false && settings.includeContent && hasText(l);
 			if (prev && keep && !lateText && !force) { r.skipped++; continue; }
 			// Highlights don't change a link's updatedAt, so they are fetched for every link we may write.
 			const hs = await source.highlights(l.id);
-			if (settings.onlyWithHighlights && hs.length === 0 && !prev) { r.skipped++; continue; }
+			if (settings.onlyWithHighlights && hs.length === 0 && !prev) { noAnswer = 0; r.skipped++; continue; }
 			const sig = signature(l, hs, key);
 			if (prev && !force) {
 				if (prev.kept === sig) {
 					// Left alone earlier because of edits. Go on only if the user has undone them.
-					if (!prev.hash || hashText(await vault.read(prev.path)) !== prev.hash) { r.skipped++; continue; }
-				} else if (prev.signature === sig && prev.hash && !lateText) { r.skipped++; continue; }
+					if (!prev.hash || hashText(await vault.read(prev.path)) !== prev.hash) { noAnswer = 0; r.skipped++; continue; }
+				} else if (prev.signature === sig && prev.hash && !lateText) { noAnswer = 0; r.skipped++; continue; }
 			}
 			const html = settings.includeContent && hasText(l) ? await source.readableHtml(l.id) : '';
 			noAnswer = 0;
 			if (lateText && keep && !html && !force) { r.skipped++; continue; }
 			const vars = linkVariables(l, hs, serverUrl, htmlToMd, settings.tagPrefix, html);
-			if (prev && (force ? prev.text !== false : prev.text) && settings.includeContent && !html) {
+			if (prev && (force ? textAtRisk(prev, settings.noteTemplate, discardAnyway) : prev.text) && settings.includeContent && !html) {
 				// The server has no article text any more (it is being saved again, or the site is gone): keep the text in the note.
 				const old = plain(await vault.read(prev.path));
 				if (!prev.at || hashText(old) !== prev.hash) {
-					if (force) throw new Error('Linkwarden has no text for this article, and text in the note could be lost, so the note was not changed');
+					if (force) throw new Error('Linkwarden has no text for this article, and text in the note could be lost, so the note was not changed.' + (prev.text && writesText(settings.noteTemplate) ? '' : INSIST));
 					r.skipped++;
 					continue;
 				}
