@@ -22,6 +22,7 @@ export interface SyncSettings {
 /** What the plugin remembers per synced link (kept in plugin data). Fields marked optional are missing in records written before 0.2.0. */
 export interface SyncedRecord {
 	path: string; // '' after the user deleted the note: never recreated
+	was?: string; // where the note was when a sync did not find it: it may still arrive from another device
 	signature: string; // link updatedAt + highlight ids/updatedAt + output settings: changes when any of them changes
 	hash?: string; // hash of the text we last wrote; a different text on disk means the user edited the note
 	created?: string; // the link's createdAt: after a move to another server the same id is a different link
@@ -83,7 +84,7 @@ export function signature(l: LinkwardenLink, hs: LinkwardenHighlight[], key = ''
 export function ownsNote(text: string, id: number, url: string, needUrl = false): boolean {
 	const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
 	if (!new RegExp(`^linkwarden_id:\\s*["']?${id}["']?\\s*$`, 'm').test(fm)) return false;
-	const u = /^url:\s*(.+?)\s*$/m.exec(fm)?.[1];
+	const u = /^url:[ \t]*(\S.*?)[ \t]*$/m.exec(fm)?.[1];
 	if (u === undefined) return !needUrl;
 	return u.replace(/^(["'])(.*)\1$/, '$2') === url || u === JSON.stringify(url);
 }
@@ -102,6 +103,28 @@ export function linkFolder(folderTemplate: string, vars: Record<string, string>)
 function joinPath(folder: string, name: string): string {
 	const f = folder.replace(/^\/+|\/+$/g, '');
 	return f ? `${f}/${name}` : name;
+}
+
+/** A note that is gone gives up its path, so that the next file with that name is not taken for it. */
+export function forgetLostPaths(synced: Record<string, SyncedRecord>, isNote: (path: string) => boolean): void {
+	for (const [k, r] of Object.entries(synced)) if (r.path && !isNote(r.path)) synced[k] = { ...r, path: '', was: r.path };
+}
+
+/** A note belongs to one article. `key` has just been found to own this one, so an older record that still points there is out of date. */
+function claimer(synced: Record<string, SyncedRecord>): (path: string, key: string) => void {
+	const owner = new Map(Object.entries(synced).filter(([, r]) => r.path).map(([k, r]) => [r.path, k]));
+	return (path, key) => {
+		const k = owner.get(path), r = k === undefined ? undefined : synced[k];
+		if (k !== undefined && k !== key && r?.path === path) synced[k] = { ...r, path: '', was: undefined };
+		owner.set(path, key);
+	};
+}
+
+/** Back at its old place (it arrived late from another device)? Its text is what we wrote, or it carries this article's id. */
+async function backAgain(prev: SyncedRecord, vault: VaultPort, ours: (text: string) => boolean): Promise<string | null> {
+	if (!prev.was || !vault.isNote(prev.was)) return null;
+	const text = await vault.read(prev.was);
+	return ours(text) || (!!prev.hash && hashText(text) === prev.hash) ? prev.was : null;
 }
 
 export async function syncLinks(
@@ -125,6 +148,8 @@ export async function syncLinks(
 	const key = outputKey(settings);
 	const keep = settings.updateMode === 'create-once';
 	let done = 0, written = 0, noAnswer = 0;
+	forgetLostPaths(synced, (p) => vault.isNote(p));
+	const claim = claimer(synced);
 	for (const l of todo) {
 		if (cancelled?.()) break;
 		onProgress?.(++done, todo.length);
@@ -144,9 +169,10 @@ export async function syncLinks(
 			}
 			if (prev && (!prev.path || !vault.isNote(prev.path))) {
 				// Deleted or moved, maybe while Obsidian was closed (or the note has not arrived from another device yet).
-				const found = vault.findNote?.(l.id, url, false);
+				const found = await backAgain(prev, vault, (t) => ownsNote(t, l.id, url)) ?? vault.findNote?.(l.id, url, false);
 				if (!found) { r.skipped++; continue; }
-				prev = { ...prev, path: found };
+				prev = { ...prev, path: found, was: undefined };
+				claim(found, id);
 				synced[id] = prev;
 			}
 			// "Keep my note" still adds the article text once, if Linkwarden had not finished saving it when the note was created.
@@ -166,11 +192,11 @@ export async function syncLinks(
 			noAnswer = 0;
 			if (lateText && keep && !html && !force) { r.skipped++; continue; }
 			const vars = linkVariables(l, hs, serverUrl, htmlToMd, settings.tagPrefix, html);
-			if (prev?.text && settings.includeContent && !html) {
+			if (prev && (force ? prev.text !== false : prev.text) && settings.includeContent && !html) {
 				// The server has no article text any more (it is being saved again, or the site is gone): keep the text in the note.
 				const old = plain(await vault.read(prev.path));
 				if (!prev.at || hashText(old) !== prev.hash) {
-					if (force) throw new Error('Linkwarden no longer has the article text, and it would be lost, so the note was not changed');
+					if (force) throw new Error('Linkwarden has no text for this article, and text in the note could be lost, so the note was not changed');
 					r.skipped++;
 					continue;
 				}
@@ -189,7 +215,7 @@ export async function syncLinks(
 
 			if (!prev) {
 				const found = vault.findNote?.(l.id, url, otherLink); // e.g. after "Forget": the note may have been moved or renamed
-				if (found) prev = { path: found, signature: '' };
+				if (found) { prev = { path: found, signature: '' }; claim(found, id); }
 			}
 			if (cancelled?.()) break;
 			let path = prev?.path ?? '';
@@ -202,6 +228,7 @@ export async function syncLinks(
 				for (let n = 1; await vault.exists(path); n++) {
 					if (ownsNote(await vault.read(path), l.id, url, otherLink)) {
 						prev = { path, signature: '' };
+						claim(path, id);
 						break;
 					}
 					path = want.replace(/\.md$/, n === 1 ? ` (${l.id}).md` : ` (${l.id}-${n}).md`);
@@ -229,7 +256,7 @@ export async function syncLinks(
 		} catch (err) {
 			// Several links in a row without an answer, or a rejected token: the server is the problem, so stop. The records so far
 			// are kept and the next sync goes on. A single failure can be that link's own.
-			if (err instanceof LinkwardenError && (err.status === undefined || err.status === 401) && ++noAnswer >= 3) throw err;
+			if (err instanceof LinkwardenError && (err.status === undefined || err.status === 401 || err.status === 200) && ++noAnswer >= 3) throw err;
 			r.errors.push(`#${l.id} ${l.name}: ${(err as Error).message}`);
 		}
 	}

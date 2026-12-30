@@ -218,7 +218,7 @@ test('an edited note is never overwritten, is reported once, and updates again a
 	// never when the article text would be lost
 	await syncLinks([later()], base, synced, v.port, src0({ html: '<p>Only copy</p>' }), 'https://lw', md, undefined, undefined, undefined, P);
 	v.files.set(P, v.files.get(P)! + ' edited');
-	assert.match((await discard(later({ readable: 'unavailable' }), P)).errors[0], /would be lost/);
+	assert.match((await discard(later({ readable: 'unavailable' }), P)).errors[0], /could be lost/);
 	assert.match(v.files.get(P)!, /Only copy[^]* edited/);
 });
 
@@ -371,4 +371,23 @@ test('live: against a local Linkwarden', { skip: !(LW_URL && LW_TOKEN) }, async 
 	assert.ok(withHl, 'a note contains a highlight');
 	if (process.env.LW_EXPECT_CONTENT) assert.ok([...v.files.values()].some((t) => t.includes(process.env.LW_EXPECT_CONTENT!)), 'readable archive text in a note');
 	console.log('live notes:', [...v.files.keys()].join(', '));
+});
+
+test('review 12-30: an odd answer is never taken for "no links" or "no highlights"', async () => {
+	const c = new LinkwardenClient(async () => ({ status: 200, json: { status: 'maintenance' }, text: '' }), 'https://lw', 't');
+	for (const f of [() => c.test(), () => c.listLinks(), () => c.highlights(1)]) await assert.rejects(f(), /not like Linkwarden/);
+});
+
+test('review 12-30: a deleted note gives up its path, and text without a record is not dropped', async () => {
+	const v = memVault(), s: Record<string, SyncedRecord> = {};
+	await syncLinks([later()], base, s, v.port, src0({ html: '<p>Only copy</p>' }), 'https://lw', md);
+	const text = v.files.get(P)!;
+	delete s['5'].text;
+	const d = await syncLinks([later({ readable: 'unavailable' })], base, s, v.port, src0(), 'https://lw', md, undefined, undefined, undefined, P);
+	assert.match(d.errors[0] ?? 'kept from the note', /could be lost|kept from the note/);
+	assert.ok(v.files.get(P)!.includes('Only copy'), text);
+	v.files.clear();
+	const other = link({ id: 6, url: 'https://e.org/6', createdAt: '2026-01-01T00:00:00.000Z' });
+	await syncLinks([other, later()], base, s, v.port, src0(), 'https://lw', md);
+	assert.deepEqual([s['5'].path, s['6'].path, v.files.size], ['', P, 1]);
 });

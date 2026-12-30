@@ -27,7 +27,7 @@ function cutBytes(s: string, max: number): string {
 
 export function sanitizeFileName(name: string, maxLength = 120): string {
 	let s = (name || '').normalize('NFC').replace(BAD_FILENAME, ' ').replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim();
-	s = s.replace(/^\.+/, '').trim(); // no hidden files
+	s = s.replace(/^[. ]+/, ''); // no hidden files
 	if (s.length > maxLength) s = [...s].slice(0, maxLength).join('');
 	s = cutBytes(s, 200).replace(/[. ]+$/, ''); // Windows drops trailing dots and spaces
 	if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(s)) s += '_'; // reserved on Windows

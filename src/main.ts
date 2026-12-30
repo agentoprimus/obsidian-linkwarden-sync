@@ -11,6 +11,7 @@ export default class LinkwardenSyncPlugin extends Plugin {
 	private unloaded = false;
 	private atStart: Record<string, SyncedRecord> = {}; // the records when the running sync started
 	private autoSyncTimer: number | null = null;
+	settingsTyped = 0; // when a setting was last changed in the settings tab
 	private lastQuietError = ''; // background syncs show the same error once, not every interval
 
 	async onload() {
@@ -88,7 +89,7 @@ export default class LinkwardenSyncPlugin extends Plugin {
 		this.autoSyncTimer = null;
 		const min = this.settings.autoSyncMinutes;
 		if (min > 0) {
-			this.autoSyncTimer = window.setInterval(() => { if (!this.running) void this.sync(true); }, min * 60_000);
+			this.autoSyncTimer = window.setInterval(() => { if (!this.running) void this.sync(true); }, Math.min(min, 30_000) * 60_000); // longer timers overflow
 			this.registerInterval(this.autoSyncTimer);
 		}
 	}
@@ -220,6 +221,8 @@ export default class LinkwardenSyncPlugin extends Plugin {
 
 	async sync(quiet = false, discard?: { id: number; path: string }) {
 		if (this.running) { if (!quiet) new Notice('Linkwarden: a sync is already running.'); return; }
+		// Not while settings are being typed: a half-typed address must not get the password, and a half-typed folder no notes.
+		if (quiet && Date.now() - this.settingsTyped < 60_000) return;
 		this.running = true;
 		this.lastCheckpoint = Date.now();
 		this.atStart = { ...this.settings.synced };
@@ -245,8 +248,8 @@ export default class LinkwardenSyncPlugin extends Plugin {
 			const msg = `Linkwarden: ${r.created} new, ${r.updated} updated, ${r.skipped} unchanged` + (r.kept ? `, ${r.kept} changed in Linkwarden but left alone because the note has (or may have) your edits` : '') + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
 			r.errors.forEach((e) => console.error('[linkwarden-sync]', e));
 			notice?.hide();
-			if (!quiet || r.created || r.updated || r.kept || r.errors.length) new Notice(msg, 8000);
-			this.lastQuietError = '';
+			if (!quiet || r.created || r.updated || r.kept || (r.errors.length && r.errors.join('\n') !== this.lastQuietError)) new Notice(msg, 8000);
+			this.lastQuietError = r.errors.join('\n');
 		} catch (e) {
 			notice?.hide();
 			const m = e instanceof LinkwardenError ? e.message : 'unexpected error, see console';

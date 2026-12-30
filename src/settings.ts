@@ -50,7 +50,7 @@ export class LinkwardenSettingTab extends PluginSettingTab {
 
 	private sections(): Section[] {
 		const s = this.plugin.settings;
-		const save = async () => this.plugin.saveSettings();
+		const save = async () => { this.plugin.settingsTyped = Date.now(); await this.plugin.saveSettings(); };
 		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced links. The next sync then checks every link again: notes you deleted are created again, notes you did not touch are refreshed, and notes you edited stay as they are.`;
 		return [
 			{ heading: 'Connection', rows: [
