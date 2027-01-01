@@ -57,7 +57,7 @@ export class LinkwardenSettingTab extends PluginSettingTab {
 		return [
 			{ heading: 'Connection', rows: [
 				{ name: 'Access token', desc: 'Create one in Linkwarden under Settings > Access Tokens and choose "Never" as expiry (tokens otherwise expire after a week). ' +
-					'The token is stored in this plugin\'s data file in your vault. The plugin only talks to the server you enter, and only reads.', render: () => {} },
+					'The token is stored in this plugin\'s data file in your vault. The plugin only talks to the server you enter, and only reads (with "Save pictures in the vault", also to the websites the pictures are on).', render: () => {} },
 				{ name: 'Server URL', desc: 'For example https://cloud.linkwarden.app or your own server.', render: (st) => st
 					.addText((t) => t.setPlaceholder('https://links.example.com').setValue(s.serverUrl).onChange(async (v) => {
 						s.serverUrl = normalizeServerUrl(v); await save();
@@ -77,7 +77,7 @@ export class LinkwardenSettingTab extends PluginSettingTab {
 				{ name: 'Only links with highlights', render: (st) => st.addToggle((t) => t.setValue(s.onlyWithHighlights).onChange(async (v) => { s.onlyWithHighlights = v; await save(); })) },
 				{ name: 'Include the article text', desc: 'Adds the readable version Linkwarden preserved ({{content}}). Links without a readable archive get an empty {{content}}.', render: (st) => st
 					.addToggle((t) => t.setValue(s.includeContent).onChange(async (v) => { s.includeContent = v; await save(); })) },
-				{ name: 'Save pictures in the vault', desc: 'Saves the pictures of the article text as files, so they are there offline and after the website is gone. They go where Obsidian puts your attachments. They are loaded from the websites they are on. A picture that cannot be loaded keeps its web address. Needs "Include the article text".', render: (st) => st
+				{ name: 'Save pictures in the vault', desc: 'Saves the pictures in new and updated notes as files, so they are there offline and after the website is gone. They go where Obsidian puts your attachments. The plugin loads them from the websites they are on. What cannot be loaded keeps its web address; if a site does not answer, the plugin tries again later. Most pictures are in the article text, see above.', render: (st) => st
 					.addToggle((t) => t.setValue(s.savePictures).onChange(async (v) => { s.savePictures = v; await save(); })) },
 				{ name: 'When a link changes in Linkwarden', desc: '"Update the note" rewrites it from the template when the link, its highlights or your template change, unless you edited the note: then it is left alone. "Keep my note" does not change a note after it is created. Notes you delete are not created again.', render: (st) => st
 					.addDropdown((d) => d.addOptions({ update: 'Update the note', 'create-once': 'Keep my note' })

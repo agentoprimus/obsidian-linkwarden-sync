@@ -393,10 +393,10 @@ test('review 12-30: a deleted note gives up its path, and text without a record 
 });
 
 // Pictures in the vault
-import { findPictures, PictureSaver, pictureCode, pictureName, pictureType, samePictureLinks } from '../src/core/pictures';
+import { findPictures, PictureSaver, pictureCode, pictureName, pictureType, sameEitherWay, samePictureLinks } from '../src/core/pictures';
 
 const PNG = (() => { const b = new Uint8Array(200); b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]); return b.buffer; })();
-function picVault(web: Record<string, ArrayBuffer | null | 'down'>) {
+function picVault(web: Record<string, ArrayBuffer | null | 'down' | 'later'>) {
 	const files = new Map<string, string>(), loads: string[] = [];
 	return { files, loads, port: {
 		find: (c: string) => files.get(c) ?? null,
@@ -423,8 +423,8 @@ test('pictures: long hostile text is read quickly', () => {
 });
 
 test('pictures: names and types', () => {
-	assert.match(pictureName('https://x.org/a/Harbour%20at%20night.JPG?w=8'), /^harbour-at-night-pic[0-9a-z]{11}$/);
-	assert.match(pictureName('https://x.org/'), /^image-pic[0-9a-z]{11}$/);
+	assert.match(pictureName('https://x.org/a/Harbour%20at%20night.JPG?w=8'), /^harbour-at-night-pic[0-9a-z]{14}$/);
+	assert.match(pictureName('https://x.org/'), /^image-pic[0-9a-z]{14}$/);
 	assert.notEqual(pictureName('https://x.org/a.jpg?w=8'), pictureName('https://x.org/a.jpg?w=9'));
 	assert.equal(pictureType(PNG), 'png');
 	assert.equal(pictureType(new TextEncoder().encode('<!DOCTYPE html><html><svg></svg></html>').buffer as ArrayBuffer), null);
@@ -481,7 +481,7 @@ test('pictures: switched on later, existing notes get them; switched off, the no
 	const v = memVault(), pv = picVault({ [A]: PNG }), rec: Record<string, SyncedRecord> = {}, html = `<p><img src="${A}"></p>`;
 	await picRun([link()], base, rec, v, src(html), pv);
 	assert.equal((await picRun([link()], picSet, rec, v, src(html), pv)).updated, 1);
-	assert.match(only(v), /-pic[0-9a-z]{11}\.png/);
+	assert.match(only(v), /-pic[0-9a-z]{14}\.png/);
 	for (const k of Object.keys(rec)) delete rec[k]; // "Forget"
 	assert.equal((await picRun([link()], picSet, rec, v, src(html), pv)).kept, 0);
 	assert.equal((await picRun([link()], base, rec, v, src(html), pv)).updated, 1);
@@ -493,7 +493,7 @@ test('pictures: a site that is down is left alone after three tries; no other co
 	for (let i = 0; i < 9; i++) web[`https://down.org/${i}.png`] = 'down';
 	const pv = picVault(web), ps = new PictureSaver(pv.port), t = Object.keys(web).map((u) => `![](${u})`).join('\n');
 	assert.equal(await ps.localize(t, 'n.md'), t);
-	assert.deepEqual([pv.loads.length, ps.failed, ps.saved, pv.files.size], [4, 10, 0, 0]);
+	assert.deepEqual([pv.loads.length <= 7, ps.failed, ps.saved, pv.files.size, ps.pending()?.[0]], [true, 10, 0, 0, 1]);
 });
 
 test('pictures: the note is there before its pictures are placed; interrupted or edited meanwhile', async () => {
@@ -507,6 +507,123 @@ test('pictures: the note is there before its pictures are placed; interrupted or
 		stop = false;
 		const r2 = await picRun([link()], picSet, rec, v, src(html), pv);
 		if (what === 'edit') assert.ok(only(v).endsWith(mine) && only(v).includes(A) && r2.updated === 0);
-		else assert.ok(/-pic/.test(only(v)) && r2.updated === 1 && pv.loads.length === 1);
+		else assert.ok(/-pic/.test(only(v)) && pv.loads.length === 1);
 	}
+});
+
+const PIC = 'https://x.org/harbour.png', GONE = 'https://x.org/gone.png';
+const picHtml = `<p>Hi <img src="${PIC}"> <img src="${GONE}"></p>`;
+function picPort(onSave?: () => void) {
+	const names = new Map<string, string>(), loads: string[] = [], png = new Uint8Array(200);
+	png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	return { names, loads, find: (c: string) => names.get(c) ?? null, load: async (u: string) => { loads.push(u); return u === PIC ? png.buffer : null; },
+		save: async (n: string) => { onSave?.(); names.set(pictureCode(n) as string, n); return n; } };
+}
+const firstNote = (f: Map<string, string>) => [...f.values()][0] as string;
+const picSync = (version: number, savePictures: boolean, updateMode: 'update' | 'create-once', rec: Record<string, SyncedRecord>, v: ReturnType<typeof memVault>, p: ReturnType<typeof picPort>) =>
+	syncLinks([link({ updatedAt: `2026-12-0${version}T10:00:00.000Z` })], { ...base, savePictures, updateMode }, rec, v.port, src(picHtml + (version > 1 ? '<p>second version</p>' : '')), 'https://lw', picMd, undefined, undefined, undefined, undefined, false, p);
+
+test('review: names and web addresses that only look like ours are left alone', () => {
+	for (const t of ['![a](https://cdn.e.org/img/profile-picture1234567.jpg)', '![a](img/profile-picture1234567.jpg)', '![[x/big-picturegallery.jpg]]', '![a](x/a-pic0123456789abcd.png)']) { assert.equal(samePictureLinks(t), t); assert.equal(pictureCode(t.replace(/^.*\/|\W+$/g, '')), null); }
+	const f = pictureName('https://x.org/a.png') + '.png';
+	assert.ok(pictureCode(f)); assert.equal(pictureCode('My own ' + f), pictureCode(f));
+	assert.equal(samePictureLinks(`![a](https://my.org/${f})`), `![a](https://my.org/${f})`);
+	assert.equal(samePictureLinks(`![a](Pics%20(old)/${f} "Harbour")`), `![a](${f} "Harbour")`);
+	assert.equal(samePictureLinks(`![a](Pics/${f} 'H \\' b')`), `![a](${f} 'H \\' b')`);
+	assert.equal(samePictureLinks(`![a](<Pics (old/${f}> "Harbour")`), `![a](${f} "Harbour")`);
+});
+
+test('review: hostile pictures, fences and broken links', () => {
+	const t0 = Date.now();
+	assert.equal(pictureType(new TextEncoder().encode('<!---->'.repeat(500) + '<p>').buffer as ArrayBuffer), null);
+	for (const s of ['```js\n', '~~~x\n', '> ```x\n', '- ~~~\n', '---\n', '![a](https://x.org/a "', "![a](https://x.org/a '", '![a](https://x.org/a.png) ', 'a', '-', '-pic', 'a\\']) { findPictures(s.repeat(200_000 / s.length)); findPictures('---\n' + s.repeat(200_000 / s.length)); sameEitherWay('-pic' + s.repeat(200_000 / s.length)); }
+	assert.ok(Date.now() - t0 < 5000, `${Date.now() - t0} ms`);
+	for (const t of ['![a](<https://e.org/a.png\nnext line)', '![a](https://e.org/a b.png)', '![a](https://e.org/a.png', '```\n![a](https://e.org/a.png)', '![a](https://e.org:99999/a.png)', '![a](http://[x/a.png)', '---\ntitle: "![a](https://e.org/a.png)"\n---\nx']) assert.deepEqual(urls(t), [], t);
+	assert.deepEqual(urls('---\na: 1\n---\n![a](https://e.org/a.png)\n> ```\n> x\n\n![b](https://e.org/b.png)\n\n---\n![c](https://e.org/c.png \'t\')'), ['https://e.org/a.png', 'https://e.org/b.png', 'https://e.org/c.png']);
+});
+
+test('review: addresses in the home network only on the own server; a failing disk does not stop the note', async () => {
+	const all = ['http://192.168.1.1/a.png', 'http://router/a.png', 'http://127.0.0.1/a.png', 'http://[::1]/a.png', 'http://10.0.0.5/a.png', 'http://2130706433/a.png', 'http://nas.local/a.png', 'http://localhost./a.png', 'http://fritz.box/a.png', 'http://100.100.1.1/a.png', 'http://pc.tail1.ts.net/a.png', 'http://192.168.1.1:8080/a.png'];
+	const pv = picVault(Object.fromEntries([...all, A].map((u) => [u, PNG]))), t = [...all, A].map((u) => `![](${u})`).join(' ');
+	await new PictureSaver(pv.port, 'http://192.168.1.1:8080').localize(t, 'n.md', 'http://nas.local/post');
+	assert.deepEqual(pv.loads.sort(), ['http://192.168.1.1:8080/a.png', 'http://nas.local/a.png', A].sort());
+	pv.port.save = async () => { throw new Error('disk full'); };
+	const ps = new PictureSaver(pv.port); assert.equal(await ps.localize(`![](${B}) ![](https://x.org/c.png)`, 'n.md'), `![](${B}) ![](https://x.org/c.png)`);
+});
+
+test('pictures: a site that was down is asked again later, five times at most; a picture that is not there is not', async () => {
+	for (const mode of ['update', 'create-once'] as const) {
+		const v = memVault(), p = picPort(), rec: Record<string, SyncedRecord> = {}, now = Date.now; let down = true, asked = 0, hours = 0;
+		const load = p.load; p.load = async (u: string) => { if (u === PIC) { asked++; if (down) throw new Error('down'); } return load(u); };
+		Date.now = () => now() + hours * 3_600_000;
+		try {
+			await picSync(1, true, mode, rec, v, p);
+			await picSync(1, true, mode, rec, v, p); assert.equal(asked, 1, 'not at once');
+			for (let i = 0; i < 9; i++) { hours += 20; await picSync(1, true, mode, rec, v, p); }
+			assert.equal(asked, 5);
+			for (const k of Object.keys(rec)) rec[k]!.pics = [1, 0];
+			down = false; const r = await picSync(1, true, mode, rec, v, p);
+			assert.deepEqual([asked, r.pictures, p.loads.filter((u) => u === GONE).length <= 7], [6, 1, true]);
+			assert.match(firstNote(v.files), /-pic[0-9a-z]{14}\.png/);
+			assert.equal(Object.values(rec)[0]!.pics, undefined);
+			const r2 = await picSync(1, true, mode, rec, v, p); assert.deepEqual([asked, r2.kept, r2.updated], [6, 0, 0]);
+			if (mode === 'update') assert.equal((await picSync(2, true, mode, rec, v, p)).updated, 1);
+		} finally { Date.now = now; }
+	}
+});
+
+test('pictures: none for a template without the article text; an edited note is not touched by a late picture', async () => {
+	const v = memVault(), p = picPort(), rec: Record<string, SyncedRecord> = {};
+	const load = p.load; p.load = async () => { throw new Error('down'); };
+	await picSync(1, true, 'create-once', rec, v, p);
+	p.load = load; for (const k of Object.keys(rec)) rec[k]!.pics = [0, 0];
+	const path = [...v.files.keys()][0] as string, mine = firstNote(v.files) + 'mine'; v.files.set(path, mine);
+	await picSync(1, true, 'create-once', rec, v, p);
+	assert.deepEqual([p.loads.length, firstNote(v.files)], [0, mine]);
+	await syncLinks([link()], { ...base, savePictures: true, noteTemplate: '{{title}}' }, {}, memVault().port, src(picHtml), 'https://lw', picMd, undefined, undefined, undefined, undefined, false, p);
+	assert.equal(p.loads.length, 0);
+});
+
+test('pictures: loaded side by side, saved one after another', async () => {
+	const us = Array.from({ length: 12 }, (_, i) => `https://x.org/${i}.png`), pv = picVault(Object.fromEntries(us.map((u) => [u, PNG]))); let busy = 0, most = 0, loading = 0, mostLoading = 0;
+	const load = pv.port.load, save = pv.port.save, wait = () => new Promise((r) => setTimeout(r, 3));
+	pv.port.load = async (u) => { mostLoading = Math.max(mostLoading, ++loading); await wait(); loading--; return load(u); };
+	pv.port.save = async (n) => { most = Math.max(most, ++busy); await wait(); busy--; if (n.startsWith('3-')) throw new Error('disk'); return save(n); };
+	const ps = new PictureSaver(pv.port); await ps.localize(us.map((u) => `![](${u})`).join(' '), 'n.md');
+	assert.deepEqual([most, mostLoading, ps.saved, ps.failed], [1, 4, 11, 1]);
+});
+
+test('review 2: late pictures also when the article is no longer in the list, and after the records were lost', async () => {
+	for (const lost of [false, true]) {
+		const v = memVault(), p = picPort(), rec: Record<string, SyncedRecord> = {}, load = p.load;
+		p.load = async () => { throw new Error('down'); };
+		await picSync(1, true, 'create-once', rec, v, p);
+		p.load = load;
+		if (lost) { for (const k of Object.keys(rec)) delete rec[k]; await picSync(1, true, 'create-once', rec, v, p); }
+		else { for (const k of Object.keys(rec)) rec[k]!.pics = [1, 0]; await syncLinks([], { ...base, savePictures: true, updateMode: 'create-once' }, rec, v.port, src(''), 'https://lw', picMd, undefined, undefined, undefined, undefined, false, p); }
+		assert.match(firstNote(v.files), /-pic[0-9a-z]{14}\.png/, String(lost));
+		assert.equal(v.files.size, 1);
+	}
+});
+
+test('review 3: broken pictures do not block the good ones of the same site; home network pictures wait for their article', async () => {
+	const page = new TextEncoder().encode('<!DOCTYPE html><html>' + 'x'.repeat(200)).buffer as ArrayBuffer;
+	for (const broken of [page, 'later'] as const) {
+		const bad = [1, 2, 3, 4, 5, 6].map((i) => `https://x.org/bad${i}.png`), good = Array.from({ length: 20 }, (_, i) => `https://x.org/good${i}.png`);
+		const pv = picVault(Object.fromEntries([...bad.map((u) => [u, broken]), ...good.map((u) => [u, PNG])])), ps = new PictureSaver(pv.port);
+		await ps.localize([...bad, ...good].map((u) => `![](${u})`).join(' '), 'n.md');
+		assert.deepEqual([ps.saved, ps.failed, ps.pending()?.[0]], [20, 6, 1]);
+	}
+	const pv = picVault({ 'http://nas.local/a.png': PNG }), ps = new PictureSaver(pv.port), t = '![](http://nas.local/a.png)';
+	await ps.localize(t, 'n.md', null); assert.deepEqual([pv.loads.length, ps.pending([2, 5])], [0, [2, 5]]);
+	await ps.localize(t, 'n.md', 'http://nas.local/post'); assert.deepEqual([ps.saved, ps.pending()], [1, undefined]);
+});
+
+test('review 3: the last pass does not write over a record that came from another device', async () => {
+	const v = memVault(), rec: Record<string, SyncedRecord> = {}, late = picPort(), load = late.load; late.load = async () => { throw new Error('down'); };
+	await picSync(1, true, 'update', rec, v, late); const id = Object.keys(rec)[0] as string; rec[id]!.pics = [0, 0];
+	const other: SyncedRecord = { ...rec[id] as SyncedRecord, signature: 'from the other device' };
+	late.load = async (u: string) => { rec[id] = other; return load(u); };
+	await syncLinks([], { ...base, savePictures: true }, rec, v.port, src(''), 'https://lw', picMd, undefined, undefined, undefined, undefined, false, late);
+	assert.equal(rec[id], other);
 });
