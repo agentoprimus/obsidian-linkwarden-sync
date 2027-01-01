@@ -2,6 +2,7 @@
 // Linkwarden when LW_URL and LW_TOKEN are set (see test/README.md).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { checkTail, joinOwn, splitOwn } from '../src/core/own';
 import { linkVariables, noteFileName, noteText, highlightsMarkdown } from '../src/core/note';
 import { LinkwardenClient, LinkwardenError } from '../src/core/api';
 import { syncLinks, passesFilters, parseList, signature, linkFolder, ownsNote, type SyncSettings, type SyncedRecord } from '../src/core/sync';
@@ -19,6 +20,9 @@ const hl = (o: Partial<LinkwardenHighlight> = {}): LinkwardenHighlight => ({
 	id: 1, color: 'yellow', text: 'second', comment: null, startOffset: 20, endOffset: 26,
 	createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', ...o,
 });
+
+/** An edit inside our part of the note: right after the properties. */
+const inside = (t: string, words: string) => t.replace(/\n---\n/, (m) => `${m}${words}\n`);
 
 test('variables: title, domain, collection, tags, link', () => {
 	const v = linkVariables(link(), [], 'https://lw.example', md, 'lw/');
@@ -198,7 +202,7 @@ const later = (o: Partial<LinkwardenLink> = {}) => link({ updatedAt: '2026-12-09
 test('an edited note is never overwritten, is reported once, and updates again after the user asks', async () => {
 	const v = memVault(), synced: Record<string, SyncedRecord> = {};
 	await run(v, synced, link());
-	const mine = v.files.get(P)! + '\nmy thoughts';
+	const mine = inside(v.files.get(P)!, 'my thoughts');
 	v.files.set(P, mine);
 	let r = await run(v, synced, later());
 	assert.deepEqual([r.updated, r.kept], [0, 1]);
@@ -217,9 +221,9 @@ test('an edited note is never overwritten, is reported once, and updates again a
 	assert.equal(v.files.get('Essay.md'), '---\nlinkwarden_id: 5\n---\nmy essay');
 	// never when the article text would be lost
 	await syncLinks([later()], base, synced, v.port, src0({ html: '<p>Only copy</p>' }), 'https://lw', md, undefined, undefined, undefined, P);
-	v.files.set(P, v.files.get(P)! + ' edited');
+	v.files.set(P, inside(v.files.get(P)!, 'edited'));
 	assert.match((await discard(later({ readable: 'unavailable' }), P)).errors[0], /could be lost/);
-	assert.match(v.files.get(P)!, /Only copy[^]* edited/);
+	assert.match(v.files.get(P)!, /edited[^]*Only copy/);
 });
 
 test('line-ending changes are not edits; an edit between reading and writing is respected', async () => {
@@ -471,7 +475,7 @@ test('pictures: nothing is loaded for an edited note, and it stays as it is', as
 	const v = memVault(), pv = picVault({ [A]: PNG }), rec: Record<string, SyncedRecord> = {}, html = `<p><img src="${A}"></p>`;
 	await picRun([link()], base, rec, v, src(html), pv);
 	assert.equal(pv.loads.length, 0, 'off: nothing is loaded');
-	const path = [...v.files.keys()][0] as string, mine = only(v) + '\nmy words';
+	const path = [...v.files.keys()][0] as string, mine = inside(only(v), 'my words');
 	v.files.set(path, mine);
 	const r = await picRun([link()], picSet, rec, v, src(html), pv);
 	assert.deepEqual([r.kept, pv.loads.length, only(v)], [1, 0, mine]);
@@ -501,12 +505,12 @@ test('pictures: the note is there before its pictures are placed; interrupted or
 	for (const what of ['edit', 'stop'] as const) {
 		const v = memVault(), pv = picVault({ [A]: PNG }), rec: Record<string, SyncedRecord> = {}; let stop = false, there = 0;
 		const save = pv.port.save, mine = 'my words';
-		pv.port.save = async (n: string) => { const [p, t] = [...v.files][0] as [string, string]; there++; if (what === 'edit') v.files.set(p, t + mine); else stop = true; return save(n); };
+		pv.port.save = async (n: string) => { const [p, t] = [...v.files][0] as [string, string]; there++; if (what === 'edit') v.files.set(p, inside(t, mine)); else stop = true; return save(n); };
 		const r = await syncLinks([link()], picSet, rec, v.port, src(html), 'https://lw', picMd, undefined, undefined, () => stop, undefined, false, pv.port);
 		assert.deepEqual([there, r.created, r.errors.length], [1, 1, 0]);
 		stop = false;
 		const r2 = await picRun([link()], picSet, rec, v, src(html), pv);
-		if (what === 'edit') assert.ok(only(v).endsWith(mine) && only(v).includes(A) && r2.updated === 0);
+		if (what === 'edit') assert.ok(only(v).includes('\n' + mine + '\n') && only(v).includes(A) && r2.updated === 0);
 		else assert.ok(/-pic/.test(only(v)) && pv.loads.length === 1);
 	}
 });
@@ -577,7 +581,7 @@ test('pictures: none for a template without the article text; an edited note is 
 	const load = p.load; p.load = async () => { throw new Error('down'); };
 	await picSync(1, true, 'create-once', rec, v, p);
 	p.load = load; for (const k of Object.keys(rec)) rec[k]!.pics = [0, 0];
-	const path = [...v.files.keys()][0] as string, mine = firstNote(v.files) + 'mine'; v.files.set(path, mine);
+	const path = [...v.files.keys()][0] as string, mine = inside(firstNote(v.files), 'mine'); v.files.set(path, mine);
 	await picSync(1, true, 'create-once', rec, v, p);
 	assert.deepEqual([p.loads.length, firstNote(v.files)], [0, mine]);
 	await syncLinks([link()], { ...base, savePictures: true, noteTemplate: '{{title}}' }, {}, memVault().port, src(picHtml), 'https://lw', picMd, undefined, undefined, undefined, undefined, false, p);
@@ -626,4 +630,51 @@ test('review 3: the last pass does not write over a record that came from anothe
 	late.load = async (u: string) => { rec[id] = other; return load(u); };
 	await syncLinks([], { ...base, savePictures: true }, rec, v.port, src(''), 'https://lw', picMd, undefined, undefined, undefined, undefined, false, late);
 	assert.equal(rec[id], other);
+});
+
+test('own text below a note: found by the hash of our part, put back after one empty line', () => {
+	const ours = '---\nid: 1\n---\n# T\n\n> quote\n\nlast line\n', h = hashText(ours);
+	for (const tail of ['', '\n', 'mine', '\nmine\n', '\n\n\n## Mine\n\n- a\n', '---\nx\n---', '\n![[my.png]]']) {
+		const o = splitOwn(ours + tail, h);
+		assert.equal((o?.ours ?? '') + (o?.tail ?? ''), ours + tail); assert.equal(hashText(o!.ours), h); assert.equal(o!.tail.trim(), tail.trim());
+		const c = splitOwn((ours + tail).replace(/\n/g, '\r\n'), h); assert.equal(c!.tail.trim(), tail.trim().replace(/\n/g, '\r\n'));
+		const next = joinOwn('new\n\n', o!.tail); // stays the same from now on
+		if (tail.trim()) { assert.match(next, /^new\n\n/); assert.ok(next.endsWith(tail)); assert.equal(joinOwn('new\n', splitOwn(next, hashText('new'))!.tail), next); } else assert.equal(next, 'new\n\n');
+	}
+	for (const bad of ['x' + ours + 'mine', ours.replace('quote', 'quotes') + 'mine', ours.trimEnd() + ' mine', 'mine', '', ours.slice(0, 20)]) assert.equal(splitOwn(bad, h), null, bad);
+	// Records of two devices differ: what a newer sync wrote is not the user's.
+	const own = { ours: 'a\n', tail: '\n> b\n' };
+	assert.deepEqual(checkTail(own, 'a\n\n> b\n\n> c\n'), { ours: 'a\n\n> b\n', tail: '' });
+	assert.equal(checkTail(own, 'a\n\n> c\n\n> b\n'), null);
+	assert.deepEqual(checkTail(own, 'a\n\n> c\n'), own);
+});
+
+const STEP = (v: ReturnType<typeof memVault>, rec: Record<string, SyncedRecord>, n: number, discard?: string) =>
+	syncLinks([link({ description: 'step ' + n, updatedAt: `2026-12-${10 + n}T00:00:00.000Z` })], base, rec, v.port, src0({ html: '<p>Body ' + 'x'.repeat(n) + '</p>' }), 'https://lw', md, undefined, undefined, undefined, discard);
+
+test('own text below a note stays through every update; also if an older version had stopped at it', async () => {
+	let seed = 7; const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+	const words = ['mine', '- [ ] task', '', '> my quote', '```\ncode\n```', '# My heading', 'ä 😀 ', '![[own.png]]', '---', '\tindented'];
+	for (let round = 0; round < 60; round++) {
+		const v = memVault(), rec: Record<string, SyncedRecord> = {};
+		await STEP(v, rec, 0);
+		let tail = '';
+		for (let step = 1; step < 6; step++) {
+			if (rnd(3)) { const add = '\nthought ' + round + '\n' + Array.from({ length: 1 + rnd(4) }, () => words[rnd(words.length)]).join('\n') + (rnd(2) ? '\n' : ' my end'); tail += add; v.files.set(P, v.files.get(P)! + add); }
+			if (!rnd(5)) rec['5'] = { ...rec['5'], kept: 'left alone by an older version' };
+			const r = await STEP(v, rec, step), now = v.files.get(P)!;
+			assert.deepEqual([r.updated, r.kept, r.errors], [1, 0, []], now);
+			assert.ok(now.trimEnd().endsWith(tail.trimEnd()), `round ${round}: ${JSON.stringify([now.slice(-200), tail])}`);
+			assert.ok(now.includes('step ' + step) && !now.includes('step ' + (step - 1)), now);
+			assert.equal(now.split('linkwarden_id:').length, 2, now);
+			assert.equal((await STEP(v, rec, step)).updated, 0); assert.equal(v.files.get(P), now);
+		}
+	}
+	// A change in our part as well: the note is left alone. Discarding removes both.
+	const v = memVault(), rec: Record<string, SyncedRecord> = {};
+	await STEP(v, rec, 0);
+	const both = inside(v.files.get(P)!, 'here') + '\nand there'; v.files.set(P, both);
+	assert.deepEqual([(await STEP(v, rec, 1)).kept, v.files.get(P)], [1, both]);
+	assert.equal((await STEP(v, rec, 1, P)).updated, 1);
+	assert.doesNotMatch(v.files.get(P)!, /here|and there/);
 });

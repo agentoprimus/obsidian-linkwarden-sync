@@ -3,6 +3,7 @@ import type { LinkwardenHighlight, LinkwardenLink } from './types';
 import { linkVariables, noteFileName, noteText, type HtmlToMarkdown } from './note';
 import { LinkwardenError } from './api';
 import { findPictures, PictureSaver, sameEitherWay, samePictureLinks, isDue, type Pending, type PicturePort } from './pictures';
+import { checkTail, joinOwn, splitOwn } from './own';
 import { hashText, plain, renderTemplate, sameText, sanitizeFileName } from './text';
 
 export type UpdateMode = 'create-once' | 'update';
@@ -31,6 +32,7 @@ export interface SyncedRecord {
 	text?: boolean; // the note has the article text; false = it was wanted, but Linkwarden did not have it yet
 	pics?: Pending; // pictures are missing that may come later
 	kept?: string; // signature of the change we did not apply because the user edited the note
+	unclear?: string; // hash of the whole note when we could not tell whose the text below ours is (goes with `kept`)
 	at?: [number, number]; // where the article text is in the note, to keep it when the server no longer has it
 }
 
@@ -121,7 +123,7 @@ const writesId = (template: string) => !template || /^linkwarden_id:/m.test(fron
 
 /** Is the file at the record's path still this article's note, and not another file that took its name? */
 export function isStillOurs(text: string, rec: SyncedRecord, noteTemplate: string, id: number): boolean {
-	return (!!rec.hash && hashText(text) === rec.hash) || hasId(text, id) || !writesId(noteTemplate);
+	return (!!rec.hash && !!splitOwn(text, rec.hash)) || hasId(text, id) || !writesId(noteTemplate);
 }
 
 const writesText = (template: string) => !template || /\{\{\s*content/.test(template);
@@ -152,17 +154,18 @@ function claimer(synced: Record<string, SyncedRecord>): (path: string, key: stri
 async function backAgain(prev: SyncedRecord, vault: VaultPort, ours: (text: string) => boolean): Promise<string | null> {
 	if (!prev.was || !vault.isNote(prev.was)) return null;
 	const text = await vault.read(prev.was);
-	return ours(text) || (!!prev.hash && hashText(text) === prev.hash) ? prev.was : null;
+	return ours(text) || (!!prev.hash && !!splitOwn(text, prev.hash)) ? prev.was : null;
 }
 
 /** Pictures that could not be loaded earlier: another try, unless the user has edited the note. null = the plugin was switched off. */
 async function latePictures(rec: SyncedRecord, vault: VaultPort, pictures: PictureSaver, article: string | null, cancelled?: () => boolean): Promise<SyncedRecord | null> {
-	const old = await vault.read(rec.path);
-	if (hashText(old) !== rec.hash) return { ...rec, pics: undefined };
+	const full = await vault.read(rec.path), own = splitOwn(full, rec.hash ?? '');
+	if (!own) return { ...rec, pics: undefined };
+	const old = own.ours;
 	const text = await pictures.localize(old, rec.path, article);
 	if (cancelled?.()) return null;
 	stillThere(vault, rec.path);
-	if (text !== old && !(await vault.replace(rec.path, text, rec.hash))) return { ...rec, pics: undefined };
+	if (text !== old && !(await vault.replace(rec.path, joinOwn(text, own.tail), hashText(full)))) return splitOwn(await vault.read(rec.path), rec.hash ?? '') ? rec : { ...rec, pics: undefined }; // text added below meanwhile: again next time
 	const now: SyncedRecord = { ...rec, hash: hashText(text), pics: pictures.pending(rec.pics) };
 	if (rec.at) {
 		// With a line break in front, a leading --- is not taken for the note's properties.
@@ -251,7 +254,8 @@ export async function syncLinks(
 			if (prev && !force) {
 				if (prev.kept === sig) {
 					// Left alone earlier because of edits. Go on only if the user has undone them.
-					if (!prev.hash || hashText(await vault.read(prev.path)) !== prev.hash) { noAnswer = 0; r.skipped++; continue; }
+					const now = await vault.read(prev.path);
+					if (!prev.hash || prev.unclear === hashText(now) || !splitOwn(now, prev.hash)) { noAnswer = 0; r.skipped++; continue; }
 				} else if (prev.signature === sig && prev.hash && !lateText) { noAnswer = 0; r.skipped++; continue; }
 			}
 			const html = settings.includeContent && hasText(l) ? await source.readableHtml(l.id) : '';
@@ -260,7 +264,7 @@ export async function syncLinks(
 			const vars = linkVariables(l, hs, serverUrl, htmlToMd, settings.tagPrefix, html);
 			if (prev && (force ? textAtRisk(prev, settings.noteTemplate, discardAnyway) : prev.text) && settings.includeContent && !html) {
 				// The server has no article text any more (it is being saved again, or the site is gone): keep the text in the note.
-				const old = plain(await vault.read(prev.path));
+				const whole = await vault.read(prev.path), old = plain(splitOwn(whole, prev.hash ?? '')?.ours ?? whole);
 				if (!prev.at || hashText(old) !== prev.hash) {
 					if (force) throw new Error('Linkwarden has no text for this article, and text in the note could be lost, so the note was not changed.' + (prev.text && writesText(settings.noteTemplate) ? '' : INSIST));
 					r.skipped++;
@@ -312,13 +316,19 @@ export async function syncLinks(
 					if (cancelled?.()) { r.created++; break; }
 					stillThere(vault, path);
 					if (full === text || await vault.replace(path, full, hashText(text))) { text = full; synced[id] = { ...record(path), pics: pictures.pending() }; }
+					else if (splitOwn(await vault.read(path), hashText(text))) synced[id] = { ...record(path), pics: [0, 0] }; // text added below meanwhile: the next sync goes on
 					else synced[id] = { ...record(path), kept: sig }; // the user was faster
 				}
 				r.created++;
 			} else {
 				const current = await vault.read(path);
 				const same = hashText(current) === hashText(text), leave = keep && !lateText && !force;
-				const untouched = same || force || (prev.hash ? hashText(current) === prev.hash : sameNote(current, noteText({ ...vars, synced_date: '\u0001' }, settings.noteTemplate), '\u0001'));
+				// Text the user added below ours stays there; changes in our part mean: leave the note alone.
+				let own = same || force || !prev.hash ? null : splitOwn(current, prev.hash);
+				const unclear = !!own && !(own = checkTail(own, text));
+				// Another device has written what we would write now, and the user added something below it.
+				if (!own && !same && !force) own = splitOwn(current, hashText(text));
+				const untouched = same || force || !!own || (prev.hash ? false : sameNote(current, noteText({ ...vars, synced_date: '\u0001' }, settings.noteTemplate), '\u0001'));
 				let pics = prev.pics;
 				if (pictures && untouched && !leave) {
 					text = await pictures.localize(text, path, url);
@@ -326,7 +336,7 @@ export async function syncLinks(
 					stillThere(vault, path);
 					pics = pictures.pending();
 				}
-				if (hashText(current) === hashText(text)) {
+				if (hashText(own?.ours ?? current) === hashText(text)) {
 					const found = !prev.hash && leave && !!pictures && findPictures(text).length > 0;
 					synced[id] = { ...record(path), pics: found ? [0, 0] : pics };
 					if (found) seen.delete(id);
@@ -340,10 +350,10 @@ export async function syncLinks(
 					r.skipped++;
 					continue;
 				}
-				if (leave || !untouched || !(await vault.replace(path, text, hashText(current)))) {
+				if (leave || !untouched || !(await vault.replace(path, joinOwn(text, own?.tail ?? ''), hashText(current)))) {
 					// The user edited this note (or we can't tell): never overwrite it.
-					const news = !keep && prev.signature !== sig;
-					synced[id] = { ...prev, path, kept: sig, created };
+					const news = !keep && prev.signature !== sig && prev.kept !== sig; // reported once
+					synced[id] = { ...prev, path, kept: sig, created, unclear: unclear ? hashText(current) : undefined };
 					if (news) r.kept++; else r.skipped++;
 					continue;
 				}
