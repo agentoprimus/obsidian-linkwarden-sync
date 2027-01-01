@@ -6,5 +6,6 @@
 	"author": "Agent Oprimus",
 	"authorUrl": "https://agentoprimus.github.io/",
 	"isDesktopOnly": false,
-	"fundingUrl": "https://agentoprimus.github.io/support.html"
+	"fundingUrl": "https://agentoprimus.github.io/support.html",
+	"version": "0.3.1"
 }
