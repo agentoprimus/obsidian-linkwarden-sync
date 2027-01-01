@@ -2,6 +2,7 @@
 import type { LinkwardenHighlight, LinkwardenLink } from './types';
 import { linkVariables, noteFileName, noteText, type HtmlToMarkdown } from './note';
 import { LinkwardenError } from './api';
+import { PictureSaver, samePictureLinks, type PicturePort } from './pictures';
 import { hashText, plain, renderTemplate, sameText, sanitizeFileName } from './text';
 
 export type UpdateMode = 'create-once' | 'update';
@@ -17,6 +18,7 @@ export interface SyncSettings {
 	fileNameTemplate: string;
 	noteTemplate: string;
 	tagPrefix: string;
+	savePictures?: boolean; // save the pictures of the article text in the vault
 }
 
 /** What the plugin remembers per synced link (kept in plugin data). Fields marked optional are missing in records written before 0.2.0. */
@@ -52,6 +54,8 @@ export interface SyncResult {
 	created: number;
 	updated: number;
 	skipped: number;
+	pictures: number; // saved in the vault
+	picturesFailed: number;
 	kept: number; // changed in Linkwarden, but the user edited the note
 	errors: string[];
 }
@@ -69,8 +73,8 @@ export function passesFilters(l: LinkwardenLink, s: Pick<SyncSettings, 'collecti
 }
 
 /** Short stable hash (djb2) of the settings that change a note's text. */
-export function outputKey(s: Pick<SyncSettings, 'noteTemplate' | 'includeContent' | 'tagPrefix'>): string {
-	const str = `${s.noteTemplate}\u0000${s.includeContent ? 1 : 0}\u0000${s.tagPrefix}`;
+export function outputKey(s: Pick<SyncSettings, 'noteTemplate' | 'includeContent' | 'tagPrefix' | 'savePictures'>): string {
+	const str = `${s.noteTemplate}\u0000${s.includeContent ? 1 : 0}\u0000${s.tagPrefix}${s.savePictures ? '\u0000pictures' : ''}`; // nothing added when off: existing notes keep their signature
 	let h = 5381;
 	for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
 	return h.toString(36);
@@ -162,9 +166,11 @@ export async function syncLinks(
 	onCheckpoint?: () => Promise<void>, // called every 25 written notes, so an interrupted sync keeps its records
 	cancelled?: () => boolean, // the plugin was switched off
 	discardEditsIn?: string, // the user asked to replace this note, edits included; links must hold only its link
-	discardAnyway = false // also if we cannot tell whether article text is lost
+	discardAnyway = false, // also if we cannot tell whether article text is lost
+	picturePort?: PicturePort
 ): Promise<SyncResult> {
-	const r: SyncResult = { created: 0, updated: 0, skipped: 0, kept: 0, errors: [] };
+	const r: SyncResult = { created: 0, updated: 0, skipped: 0, kept: 0, pictures: 0, picturesFailed: 0, errors: [] };
+	const pictures = settings.savePictures && picturePort ? new PictureSaver(picturePort, cancelled) : null;
 	const templated = settings.folder.includes('{{');
 	const fixedFolder = templated ? '' : await vault.ensureFolder(settings.folder);
 	const todo = discardEditsIn ? links : links.filter((l) => passesFilters(l, settings));
@@ -230,14 +236,16 @@ export async function syncLinks(
 					r.skipped++;
 					continue;
 				}
-				vars.content = old.slice(prev.at[0], prev.at[0] + prev.at[1]);
+				vars.content = samePictureLinks(old).slice(prev.at[0], prev.at[0] + prev.at[1]);
 			}
-			const text = noteText(vars, settings.noteTemplate);
-			const record = (path: string): SyncedRecord => {
+			const render = (content: string, date = vars.synced_date ?? '') => noteText({ ...vars, content, synced_date: date }, settings.noteTemplate);
+			const webContent = vars.content ?? '';
+			const record = (path: string, text: string, content: string): SyncedRecord => {
 				const rec: SyncedRecord = { path, signature: sig, hash: hashText(text), created };
 				if (settings.includeContent) {
-					rec.text = !!vars.content;
-					const c = plain(noteText({ c: vars.content ?? '' }, '{{c}}')), i = c ? plain(text).indexOf(c) : -1;
+					rec.text = !!content;
+					// Counted in the text with plain picture links, see samePictureLinks.
+					const c = samePictureLinks(plain(noteText({ c: content }, '{{c}}'))), i = c ? samePictureLinks(plain(text)).indexOf(c) : -1;
 					if (i >= 0) rec.at = [i, c.length];
 				}
 				return rec;
@@ -265,21 +273,43 @@ export async function syncLinks(
 				}
 			}
 			if (!prev) {
+				let content = pictures ? await pictures.localize(webContent, null) : webContent;
+				let text = render(content);
 				await vault.create(path, text);
-				synced[id] = record(path);
+				synced[id] = record(path, text, content);
+				if (pictures) {
+					// Only now, because Obsidian can place attachments next to a note only when the note is there.
+					synced[id] = { ...record(path, text, content), signature: '' }; // interrupted: the next sync goes on
+					content = await pictures.localize(webContent, path);
+					if (cancelled?.()) { r.created++; break; }
+					const before = hashText(text);
+					text = render(content);
+					if (hashText(text) === before || await vault.replace(path, text, before)) synced[id] = record(path, text, content);
+					else synced[id] = { ...synced[id], kept: sig }; // the user was faster
+				}
 				r.created++;
 			} else {
 				const current = await vault.read(path);
-				if (hashText(current) === hashText(text)) { synced[id] = record(path); r.skipped++; continue; }
-				const untouched = force || (prev.hash ? hashText(current) === prev.hash : sameText(current, noteText({ ...vars, synced_date: '\u0001' }, settings.noteTemplate), '\u0001'));
-				if ((keep && !lateText && !force) || !untouched || !(await vault.replace(path, text, hashText(current)))) {
+				// First with the pictures that are here already: nothing is loaded for a note we leave alone.
+				let content = pictures ? await pictures.localize(webContent, null) : webContent;
+				let text = render(content);
+				const same = hashText(current) === hashText(text), leave = keep && !lateText && !force;
+				const looksOurs = (c: string) => sameText(current, render(c, '\u0001'), '\u0001');
+				const untouched = same || force || (prev.hash ? hashText(current) === prev.hash : looksOurs(content) || looksOurs(webContent));
+				if (pictures && untouched && !leave) {
+					content = await pictures.localize(webContent, path);
+					if (cancelled?.()) break;
+					text = render(content);
+				}
+				if (hashText(current) === hashText(text)) { synced[id] = record(path, text, content); r.skipped++; continue; }
+				if (leave || !untouched || !(await vault.replace(path, text, hashText(current)))) {
 					// The user edited this note (or we can't tell): never overwrite it.
 					const news = !keep && prev.signature !== sig;
 					synced[id] = { ...prev, path, kept: sig, created };
 					if (news) r.kept++; else r.skipped++;
 					continue;
 				}
-				synced[id] = record(path);
+				synced[id] = record(path, text, content);
 				r.updated++;
 			}
 			if (onCheckpoint && ++written % 25 === 0) await onCheckpoint();
@@ -290,5 +320,7 @@ export async function syncLinks(
 			r.errors.push(`#${l.id} ${l.name}: ${(err as Error).message}`);
 		}
 	}
+	r.pictures = pictures?.saved ?? 0;
+	r.picturesFailed = pictures?.failed ?? 0;
 	return r;
 }

@@ -1,5 +1,6 @@
-import { htmlToMarkdown, normalizePath, Notice, Plugin, requestUrl, TFile, TFolder } from 'obsidian';
+import { htmlToMarkdown, normalizePath, Notice, Plugin, requestUrl, requireApiVersion, TFile, TFolder } from 'obsidian';
 import { LinkwardenClient, LinkwardenError } from './core/api';
+import { pictureCode, type PicturePort } from './core/pictures';
 import { hashText } from './core/text';
 import { parseList, syncLinks, type SyncedRecord, type VaultPort } from './core/sync';
 import type { HttpFn } from './core/types';
@@ -194,6 +195,29 @@ export default class LinkwardenSyncPlugin extends Plugin {
 		};
 	}
 
+	private picturePort(): PicturePort {
+		const { vault, fileManager } = this.app;
+		const index = new Map<string, string>(); // built once per sync
+		for (const f of vault.getFiles()) { const c = pictureCode(f.name); if (c) index.set(c, f.name); }
+		return {
+			find: (code) => index.get(code) ?? null,
+			load: async (url) => {
+				let timer = 0;
+				const timeout = new Promise<never>((_, reject) => { timer = window.setTimeout(() => reject(new Error('no answer')), 30_000); });
+				const res = await Promise.race([requestUrl({ url, throw: false }), timeout]).finally(() => window.clearTimeout(timer));
+				return res.status === 200 ? res.arrayBuffer : null;
+			},
+			save: async (name, data, notePath) => {
+				const folder = notePath.split('/').slice(0, -1).join('/');
+				const path = requireApiVersion('1.5.7') ? await fileManager.getAvailablePathForAttachment(name, notePath) : normalizePath(`${folder}/${name}`);
+				// Another name means: a file with our name came in since the sync started, for example from another device. It is the same picture.
+				if (path.split('/').pop() === name && !(await vault.adapter.exists(path))) await vault.createBinary(path, data);
+				index.set(pictureCode(name) as string, name);
+				return name;
+			},
+		};
+	}
+
 	/** The user's template; '' = built-in. A missing or empty file stops the sync: rewriting every note with another template would be worse. */
 	private async noteTemplate(): Promise<string> {
 		const p = this.settings.noteTemplateFile;
@@ -246,14 +270,14 @@ export default class LinkwardenSyncPlugin extends Plugin {
 			const r = await syncLinks(links, {
 				folder: s.folder, collections: parseList(s.collections), includeTags: parseList(s.includeTags), excludeTags: parseList(s.excludeTags),
 				onlyWithHighlights: s.onlyWithHighlights, includeContent: s.includeContent, updateMode: s.updateMode,
-				fileNameTemplate: s.fileNameTemplate, noteTemplate, tagPrefix: s.tagPrefix,
+				fileNameTemplate: s.fileNameTemplate, noteTemplate, tagPrefix: s.tagPrefix, savePictures: s.savePictures,
 			}, s.synced, this.vaultPort(), client, s.serverUrl, htmlToMarkdown,
 			(done, total) => notice?.setMessage(`Linkwarden: checking link ${done} of ${total}…`),
 			() => this.checkpoint(),
-			() => this.unloaded, discard?.path, !!discard && this.insist.path === discard.path && Date.now() - this.insist.at < 60_000);
+			() => this.unloaded, discard?.path, !!discard && this.insist.path === discard.path && Date.now() - this.insist.at < 60_000, s.savePictures ? this.picturePort() : undefined);
 			if (discard) this.insist = { path: r.errors.some((e) => e.includes('run the command again')) ? discard.path : '', at: Date.now() };
 			if (this.unloaded) { notice?.hide(); return; }
-			const msg = `Linkwarden: ${r.created} new, ${r.updated} updated, ${r.skipped} unchanged` + (r.kept ? `, ${r.kept} changed in Linkwarden but left alone because the note has (or may have) your edits` : '') + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
+			const msg = `Linkwarden: ${r.created} new, ${r.updated} updated, ${r.skipped} unchanged` + (r.kept ? `, ${r.kept} changed in Linkwarden but left alone because the note has (or may have) your edits` : '') + (r.pictures ? `, ${r.pictures} pictures saved` : '') + (r.picturesFailed ? `, ${r.picturesFailed} pictures could not be loaded` : '') + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
 			r.errors.forEach((e) => console.error('[linkwarden-sync]', e));
 			notice?.hide();
 			if (!quiet || r.created || r.updated || r.kept || (r.errors.length && r.errors.join('\n') !== this.lastQuietError)) new Notice(discard && r.errors[0] ? `Linkwarden: ${r.errors[0]}` : msg, 8000);

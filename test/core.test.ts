@@ -391,3 +391,122 @@ test('review 12-30: a deleted note gives up its path, and text without a record 
 	await syncLinks([other, later()], base, s, v.port, src0(), 'https://lw', md);
 	assert.deepEqual([s['5'].path, s['6'].path, v.files.size], ['', P, 1]);
 });
+
+// Pictures in the vault
+import { findPictures, PictureSaver, pictureCode, pictureName, pictureType, samePictureLinks } from '../src/core/pictures';
+
+const PNG = (() => { const b = new Uint8Array(200); b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]); return b.buffer; })();
+function picVault(web: Record<string, ArrayBuffer | null | 'down'>) {
+	const files = new Map<string, string>(), loads: string[] = [];
+	return { files, loads, port: {
+		find: (c: string) => files.get(c) ?? null,
+		load: async (u: string) => { loads.push(u); const a = web[u]; if (a === 'down') throw new Error('down'); return a ?? null; },
+		save: async (n: string) => { files.set(pictureCode(n) as string, n); return n; },
+	} };
+}
+const urls = (t: string) => findPictures(t).map((p) => p.url);
+
+test('pictures: which addresses are found', () => {
+	assert.deepEqual(urls('![a](https://x.org/a.png) ![b](http://x.org/b_(1).jpg "title") ![c](<https://x.org/c d.png>)'), ['https://x.org/a.png', 'http://x.org/b_(1).jpg', 'https://x.org/c d.png']);
+	assert.deepEqual(urls('[![a [1] b](https://x.org/a.png)](https://x.org/page)'), ['https://x.org/a.png']);
+	assert.deepEqual(urls('![a](local.png) ![b](data:image/png;base64,xx) \\![c](https://x.org/c.png) [d](https://x.org/d.png)'), []);
+	assert.deepEqual(urls('`![a](https://x.org/a.png)` ``x ` ![b](https://x.org/b.png)`` ![c](https://x.org/c.png)'), ['https://x.org/c.png']);
+	assert.deepEqual(urls('```md\n![a](https://x.org/a.png)\n\n![a](https://x.org/a.png)\n```\n![c](https://x.org/c.png)'), ['https://x.org/c.png']);
+	assert.deepEqual(urls('- ```\n  ![a](https://x.org/a.png)\n\n  x\n  ```\n\n![c](https://x.org/c.png)'), ['https://x.org/c.png']);
+	assert.deepEqual(urls('one ` tick\n\n![c](https://x.org/c.png) and ` another'), ['https://x.org/c.png']);
+});
+
+test('pictures: long hostile text is read quickly', () => {
+	const t0 = Date.now();
+	for (const s of ['![', '`', '![a](', '[', '\\', '```\n', '![[', '``` ', '> ', '![a](https://x.org/(']) { findPictures(s.repeat(50000)); samePictureLinks('-pic' + s.repeat(50000)); }
+	assert.ok(Date.now() - t0 < 5000, `${Date.now() - t0} ms`);
+});
+
+test('pictures: names and types', () => {
+	assert.match(pictureName('https://x.org/a/Harbour%20at%20night.JPG?w=8'), /^harbour-at-night-pic[0-9a-z]{11}$/);
+	assert.match(pictureName('https://x.org/'), /^image-pic[0-9a-z]{11}$/);
+	assert.notEqual(pictureName('https://x.org/a.jpg?w=8'), pictureName('https://x.org/a.jpg?w=9'));
+	assert.equal(pictureType(PNG), 'png');
+	assert.equal(pictureType(new TextEncoder().encode('<!DOCTYPE html><html><svg></svg></html>').buffer as ArrayBuffer), null);
+	assert.equal(pictureType(new TextEncoder().encode('<?xml version="1.0"?>\n<!-- x --><svg xmlns="http://www.w3.org/2000/svg"/>').buffer as ArrayBuffer), 'svg');
+});
+
+test('pictures: a link Obsidian rewrote is the same text, anything else is an edit', () => {
+	const f = pictureName('https://x.org/a.png') + '.png', t = `x ![alt](${f}) y`;
+	for (const same of [`x ![alt](Files/My%20pics/${f}) y`, `x ![alt](<Files/My pics/${f}>) y`, `x ![[Files/${f}|alt]] y`, `x ![alt](../${f}) y`]) assert.equal(hashText(same), hashText(t), same);
+	for (const other of [`x ![alt2](${f}) y`, `x [alt](${f}) y`, `x ![alt](${f}) z`, 'x ![alt](https://x.org/a.png) y']) assert.notEqual(hashText(other), hashText(t), other);
+});
+
+const picMd = (h: string) => h.replace(/<img src="([^"]*)">/g, '![p]($1)').replace(/<[^>]+>/g, '').trim();
+const A = 'https://x.org/a.png', B = 'https://x.org/b.png';
+const picSet: SyncSettings = { ...base, savePictures: true };
+const src = (html: string, hs: LinkwardenHighlight[] = []) => ({ highlights: async () => hs, readableHtml: async () => html });
+const picRun = (links: LinkwardenLink[], set: SyncSettings, rec: Record<string, SyncedRecord>, v: ReturnType<typeof memVault>, s: ReturnType<typeof src>, pv: ReturnType<typeof picVault>) =>
+	syncLinks(links, set, rec, v.port, s, 'https://lw', picMd, undefined, undefined, undefined, undefined, false, pv.port);
+const only = (v: ReturnType<typeof memVault>) => [...v.files.values()][0] as string;
+
+test('pictures: saved once, linked, and the note still gets new highlights, also after the pictures were moved', async () => {
+	const v = memVault(), pv = picVault({ [A]: PNG, [B]: null }), rec: Record<string, SyncedRecord> = {};
+	const html = `<p>t <img src="${A}"> <img src="${A}"> <img src="${B}"> end</p>`;
+	const r = await picRun([link()], picSet, rec, v, src(html), pv);
+	assert.deepEqual([r.created, r.pictures, r.picturesFailed, r.errors.length], [1, 1, 1, 0]);
+	const name = [...pv.files.values()][0] as string;
+	assert.equal(only(v).split(`![p](${name})`).length, 3);
+	assert.ok(only(v).includes(`![p](${B})`));
+	await picRun([link()], picSet, rec, v, src(html), pv);
+	assert.equal(pv.loads.length, 2, 'nothing is loaded for an unchanged link');
+	const path = [...v.files.keys()][0] as string;
+	v.files.set(path, only(v).split(`](${name})`).join(`](Files/2027/${name})`));
+	const r2 = await picRun([link()], picSet, rec, v, src(html, [hl()]), pv);
+	assert.deepEqual([r2.updated, r2.kept], [1, 0]);
+	assert.match(only(v), /> second/);
+	assert.equal(pv.loads.filter((u) => u === A).length, 1);
+	// The server lost the text: it is taken from the note, although Obsidian made the links longer.
+	v.files.set(path, only(v).split(`](${name})`).join(`](Files/2027/${name})`));
+	await picRun([link({ readable: 'unavailable', updatedAt: '2027-01-01T00:00:00.000Z' })], picSet, rec, v, src(''), pv);
+	assert.ok(only(v).includes(`t ![p](${name}) ![p](${name}) ![p](${B}) end`), only(v));
+});
+
+test('pictures: nothing is loaded for an edited note, and it stays as it is', async () => {
+	const v = memVault(), pv = picVault({ [A]: PNG }), rec: Record<string, SyncedRecord> = {}, html = `<p><img src="${A}"></p>`;
+	await picRun([link()], base, rec, v, src(html), pv);
+	assert.equal(pv.loads.length, 0, 'off: nothing is loaded');
+	const path = [...v.files.keys()][0] as string, mine = only(v) + '\nmy words';
+	v.files.set(path, mine);
+	const r = await picRun([link()], picSet, rec, v, src(html), pv);
+	assert.deepEqual([r.kept, pv.loads.length, only(v)], [1, 0, mine]);
+});
+
+test('pictures: switched on later, existing notes get them; switched off, the note goes back to web addresses', async () => {
+	const v = memVault(), pv = picVault({ [A]: PNG }), rec: Record<string, SyncedRecord> = {}, html = `<p><img src="${A}"></p>`;
+	await picRun([link()], base, rec, v, src(html), pv);
+	assert.equal((await picRun([link()], picSet, rec, v, src(html), pv)).updated, 1);
+	assert.match(only(v), /-pic[0-9a-z]{11}\.png/);
+	for (const k of Object.keys(rec)) delete rec[k]; // "Forget"
+	assert.equal((await picRun([link()], picSet, rec, v, src(html), pv)).kept, 0);
+	assert.equal((await picRun([link()], base, rec, v, src(html), pv)).updated, 1);
+	assert.ok(only(v).includes(A));
+});
+
+test('pictures: a site that is down is left alone after three tries; no other content is stored', async () => {
+	const web: Record<string, ArrayBuffer | 'down'> = { 'https://ok.org/page': new TextEncoder().encode('<html>' + 'x'.repeat(200)).buffer as ArrayBuffer };
+	for (let i = 0; i < 9; i++) web[`https://down.org/${i}.png`] = 'down';
+	const pv = picVault(web), ps = new PictureSaver(pv.port), t = Object.keys(web).map((u) => `![](${u})`).join('\n');
+	assert.equal(await ps.localize(t, 'n.md'), t);
+	assert.deepEqual([pv.loads.length, ps.failed, ps.saved, pv.files.size], [4, 10, 0, 0]);
+});
+
+test('pictures: the note is there before its pictures are placed; interrupted or edited meanwhile', async () => {
+	const html = `<p><img src="${A}"></p>`;
+	for (const what of ['edit', 'stop'] as const) {
+		const v = memVault(), pv = picVault({ [A]: PNG }), rec: Record<string, SyncedRecord> = {}; let stop = false, there = 0;
+		const save = pv.port.save, mine = 'my words';
+		pv.port.save = async (n: string) => { const [p, t] = [...v.files][0] as [string, string]; there++; if (what === 'edit') v.files.set(p, t + mine); else stop = true; return save(n); };
+		const r = await syncLinks([link()], picSet, rec, v.port, src(html), 'https://lw', picMd, undefined, undefined, () => stop, undefined, false, pv.port);
+		assert.deepEqual([there, r.created, r.errors.length], [1, 1, 0]);
+		stop = false;
+		const r2 = await picRun([link()], picSet, rec, v, src(html), pv);
+		if (what === 'edit') assert.ok(only(v).endsWith(mine) && only(v).includes(A) && r2.updated === 0);
+		else assert.ok(/-pic/.test(only(v)) && r2.updated === 1 && pv.loads.length === 1);
+	}
+});

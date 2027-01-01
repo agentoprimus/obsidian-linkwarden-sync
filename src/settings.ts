@@ -13,6 +13,7 @@ export interface PluginSettings {
 	excludeTags: string;
 	onlyWithHighlights: boolean;
 	includeContent: boolean;
+	savePictures: boolean;
 	updateMode: UpdateMode;
 	fileNameTemplate: string;
 	noteTemplateFile: string;
@@ -31,6 +32,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	excludeTags: '',
 	onlyWithHighlights: false,
 	includeContent: false,
+	savePictures: false,
 	updateMode: 'update',
 	fileNameTemplate: DEFAULT_FILENAME_TEMPLATE,
 	noteTemplateFile: '',
@@ -75,6 +77,8 @@ export class LinkwardenSettingTab extends PluginSettingTab {
 				{ name: 'Only links with highlights', render: (st) => st.addToggle((t) => t.setValue(s.onlyWithHighlights).onChange(async (v) => { s.onlyWithHighlights = v; await save(); })) },
 				{ name: 'Include the article text', desc: 'Adds the readable version Linkwarden preserved ({{content}}). Links without a readable archive get an empty {{content}}.', render: (st) => st
 					.addToggle((t) => t.setValue(s.includeContent).onChange(async (v) => { s.includeContent = v; await save(); })) },
+				{ name: 'Save pictures in the vault', desc: 'Saves the pictures of the article text as files, so they are there offline and after the website is gone. They go where Obsidian puts your attachments. They are loaded from the websites they are on. A picture that cannot be loaded keeps its web address. Needs "Include the article text".', render: (st) => st
+					.addToggle((t) => t.setValue(s.savePictures).onChange(async (v) => { s.savePictures = v; await save(); })) },
 				{ name: 'When a link changes in Linkwarden', desc: '"Update the note" rewrites it from the template when the link, its highlights or your template change, unless you edited the note: then it is left alone. "Keep my note" does not change a note after it is created. Notes you delete are not created again.', render: (st) => st
 					.addDropdown((d) => d.addOptions({ update: 'Update the note', 'create-once': 'Keep my note' })
 						.setValue(s.updateMode).onChange(async (v) => { s.updateMode = v as UpdateMode; await save(); })) },

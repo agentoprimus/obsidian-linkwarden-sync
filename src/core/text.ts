@@ -1,5 +1,7 @@
 // Pure text helpers: YAML-safe values, file-name sanitising, simple {{variable}} templates.
 
+import { samePictureLinks } from './pictures';
+
 /** Quote a scalar for YAML front matter so titles with ':', '#', quotes, etc. never break properties. */
 export function yamlString(value: string): string {
 	return JSON.stringify(value ?? '');
@@ -39,7 +41,7 @@ export const plain = (s: string) => s.replace(/\r\n?/g, '\n').trimEnd();
 
 /** Hash of a note's text (cyrb53), to notice whether the user changed it. Line endings and trailing blank space don't count. */
 export function hashText(text: string): string {
-	const s = plain(text);
+	const s = samePictureLinks(plain(text));
 	let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
 	for (let i = 0; i < s.length; i++) {
 		const c = s.charCodeAt(i);
@@ -53,7 +55,7 @@ export function hashText(text: string): string {
 
 /** Same text apart from the number of blank lines (versions before 0.2.0 also collapsed them inside code blocks). */
 export function sameText(a: string, b: string, date = ''): boolean {
-	const n = (s: string) => plain(s).replace(/\n{3,}/g, '\n\n');
+	const n = (s: string) => samePictureLinks(plain(s)).replace(/\n{3,}/g, '\n\n');
 	const x = n(a), y = n(b);
 	if (x === y || !date) return x === y;
 	// {{synced_date}} differs from day to day: any date may stand where today's date was rendered.
