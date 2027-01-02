@@ -1,6 +1,6 @@
 import { htmlToMarkdown, normalizePath, Notice, Plugin, requestUrl, TFile, TFolder } from 'obsidian';
 import { LinkwardenClient, LinkwardenError } from './core/api';
-import { hashText } from './core/text';
+import { replaceNote, saveOpen } from './replace-note';
 import { picturePort } from './picture-port';
 import { parseList, syncLinks, type SyncedRecord, type VaultPort } from './core/sync';
 import type { HttpFn } from './core/types';
@@ -187,11 +187,7 @@ export default class LinkwardenSyncPlugin extends Plugin {
 				return f instanceof TFile ? vault.read(f) : '';
 			},
 			create: async (p, text) => { await vault.create(normalizePath(p), text); },
-			replace: async (p, text, expectedHash) => {
-				let ok = false;
-				await vault.process(file(p), (cur) => { ok = hashText(cur) === expectedHash; return ok ? text : cur; });
-				return ok;
-			},
+			replace: async (p, text, expectedHash) => replaceNote(this.app, file(p), text, expectedHash),
 		};
 	}
 
@@ -244,6 +240,7 @@ export default class LinkwardenSyncPlugin extends Plugin {
 				links = links.filter((l) => l.id === discard.id);
 				if (!links.length) throw new LinkwardenError('this link no longer exists in Linkwarden, so the note was not changed.');
 			}
+			if (discard) await saveOpen(this.app, discard.path);
 			const r = await syncLinks(links, {
 				folder: s.folder, collections: parseList(s.collections), includeTags: parseList(s.includeTags), excludeTags: parseList(s.excludeTags),
 				onlyWithHighlights: s.onlyWithHighlights, includeContent: s.includeContent, updateMode: s.updateMode,

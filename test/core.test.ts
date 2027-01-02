@@ -2,6 +2,9 @@
 // Linkwarden when LW_URL and LW_TOKEN are set (see test/README.md).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import './faults';
+import './faults-own';
+import './unsaved';
 import { checkTail, joinOwn, splitOwn } from '../src/core/own';
 import { linkVariables, noteFileName, noteText, highlightsMarkdown } from '../src/core/note';
 import { LinkwardenClient, LinkwardenError } from '../src/core/api';
